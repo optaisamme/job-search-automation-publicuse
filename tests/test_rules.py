@@ -654,3 +654,20 @@ def test_certification_check_on_live_search_sentences(sentence, want):
         assert certs.evaluate(segment(sentence), "u", True, []).outcome == want
     finally:
         criteria.configure(None)
+
+
+def test_company_note_listing_every_way_of_working_is_not_a_hybrid_requirement():
+    """American Express, 2026-11: location "Remote, Remote, US" was failed as hybrid because of this note."""
+    note = ("Depending on role and business needs, colleagues will either work onsite, in a hybrid model "
+            "(combination of in-office and virtual days) or fully virtually. Remote within the United States, anywhere in the US.")
+    r = location.evaluate("Remote, Remote, US", None, note, "u", True)
+    assert r.outcome == PASS and r.data.get("remote") is True
+    # a real hybrid requirement still fails
+    assert location.evaluate("Remote, US", None, "This is a hybrid role: two days a week in our Denver office.", "u", True).outcome == FAIL
+
+
+def test_remote_in_the_job_title_counts_as_advertised_remote():
+    """Eleos Health via Built In, 2026-11: no location given, title "(US, Remote)"."""
+    r = location.evaluate("", None, "Manage our Salesforce org.", "u", False, None, "Salesforce Administrator (US, Remote)")
+    assert r.data.get("remote") is True and r.outcome != FAIL
+    assert location.evaluate("", None, "Manage our Salesforce org.", "u", False, None, "Salesforce Administrator").outcome == FAIL

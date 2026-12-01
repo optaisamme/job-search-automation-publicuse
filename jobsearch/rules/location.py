@@ -49,6 +49,9 @@ HYBRID_STRONG = [
     re.compile(r"\b(on[\s-]?site|in[\s-]person|in[\s-]office)\s+(role|position|requirement)\b", re.I),
     re.compile(r"\bnot\s+(a\s+)?(fully\s+)?remote\b|\bremote\s+work\s+is\s+not\s+(available|an\s+option)", re.I),
 ]
+# A company note listing every way of working ("colleagues will either work onsite, in a hybrid model ... or fully
+# virtually") is not a hybrid requirement for this job.
+WORK_OPTIONS = re.compile(r"\b(either|depending\s+on)\b.*\bor\s+(fully\s+|100%\s+|completely\s+)?(remote(ly)?|virtual(ly)?|from\s+home)\b", re.I)
 HYBRID_NEGATION = re.compile(r"\b(not\s+(a\s+)?hybrid|no\s+(office|in[\s-]office)\s+(requirement|attendance))\b", re.I)
 OFFICE_PERIODIC_UNCLEAR = re.compile(r"\b(monthly|once\s+a\s+month|every\s+month)\b.{0,40}\b(office|on[\s-]?site|in[\s-]person)\b|\b(office|on[\s-]?site|in[\s-]person)\b.{0,40}\b(monthly|once\s+a\s+month)\b", re.I)
 LOC_HYBRID = re.compile(r"\bhybrid\b|\bon[\s-]?site\b|\bin[\s-]office\b", re.I)
@@ -139,7 +142,7 @@ def _in_person(loc: str, kind: str, ev, data, res) -> RuleResult:
 
 
 def evaluate(location_text: str, workplace_type: str | None, text: str, url: str | None,
-             authoritative: bool, structured_locations: list[str] | None = None) -> RuleResult:
+             authoritative: bool, structured_locations: list[str] | None = None, title: str = "") -> RuleResult:
     loc = location_text or ""
     full = f"{loc}\n{text}"
     src = "employer_page" if authoritative else "third_party"
@@ -165,12 +168,20 @@ def evaluate(location_text: str, workplace_type: str | None, text: str, url: str
         return res(FAIL, "Location label indicates hybrid/on-site")
     for pat in HYBRID_STRONG:
         m = pat.search(text)
-        if m and not HYBRID_NEGATION.search(text[max(0, m.start() - 40): m.end() + 40]):
+        if not m:
+            continue
+        start = max(text.rfind(c, 0, m.start()) for c in ".!?\n") + 1
+        ends = [i for i in (text.find(c, m.end()) for c in ".!?\n") if i >= 0]
+        sentence = text[start:min(ends) if ends else len(text)]
+        if WORK_OPTIONS.search(sentence):
+            continue
+        if not HYBRID_NEGATION.search(text[max(0, m.start() - 40): m.end() + 40]):
             ev.append(Evidence(excerpt(text[max(0, m.start() - 100): m.end() + 100]), url, src))
             if not remote_only:
                 return _in_person(loc, "hybrid", ev, data, res)
             return res(FAIL, "Posting requires hybrid/routine office attendance")
-    remote = wt == "remote" or bool(REMOTE_RE.search(loc)) or bool(REMOTE_RE.search(text))
+    # the job title counts too: "Salesforce Administrator (US, Remote)" with no location given
+    remote = wt == "remote" or bool(REMOTE_RE.search(loc)) or bool(REMOTE_RE.search(text)) or bool(REMOTE_RE.search(title or ""))
     if not remote:
         ev.append(Evidence(f"location: {loc or '(none)'}", url, src))
         if not remote_only:

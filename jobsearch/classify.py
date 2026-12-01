@@ -16,7 +16,7 @@ def evaluate_posting(p: RawPosting, exp_profile: dict, text_override: str | None
     segs = segment(text)
     structured = [s for s in ([p.structured_salary] if p.structured_salary else []) + list(p.structured_salaries) if s]
     r_salary = salary.evaluate(structured, text, url, auth, p.employment_type)
-    r_loc = location.evaluate(p.location_text, p.workplace_type, text, url, auth, p.extra.get("applicant_locations"))
+    r_loc = location.evaluate(p.location_text, p.workplace_type, text, url, auth, p.extra.get("applicant_locations"), p.title)
     r_cert = certs.evaluate(segs, url, auth, exp_profile.get("tenure", {}).get("certifications_held", []))
     fit = fitmod.assess(segs, exp_profile, r_cert.data)
     r_custom = custom.evaluate_all(segs, url, auth)
