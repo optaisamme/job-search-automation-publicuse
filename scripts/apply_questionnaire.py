@@ -133,16 +133,19 @@ def _unquote(x: str) -> str:
     return x.strip(" -*•\t").strip("\"'“”‘’").strip()
 
 
-def as_list(text: str) -> list[str] | None:
-    """One item per line (commas also separate). None = keep current; [] = clear ("none")."""
+def as_list(text: str, label: str = "", commas: bool = False) -> list[str] | None:
+    """One item per line. None = keep current; [] = clear ("none"). Commas also separate items only in word lists
+    (commas=True): a job title, employer, city or certification can contain a comma ("Director, Development",
+    "Acme Staffing, Inc.")."""
     if not text:
         return None
     if text.strip().lower() == "none":
         return []
-    items = [_clean(_unquote(x)) for line in text.split("\n") for x in line.split(",")]
-    items = list(dict.fromkeys(x for x in items if x))
+    parts = [x for line in text.split("\n") for x in (line.split(",") if commas else [line])]
+    items = list(dict.fromkeys(x for x in (_clean(_unquote(p)) for p in parts) if x))
     if len(items) > MAX_ITEMS:
-        raise AnswerProblem(f"Too many items in one answer (at most {MAX_ITEMS}).")
+        raise AnswerProblem(f'"{label}": too many items (at most {MAX_ITEMS}; you typed {len(items)}).' if label
+                            else f"Too many items in one answer (at most {MAX_ITEMS}).")
     return items
 
 
@@ -151,8 +154,11 @@ def as_number(text: str, label: str) -> int | None:
         return None
     if text.strip().lower() == "none":
         return 0
-    digits = re.sub(r"[,$\s]", "", text)
-    if not digits.isdigit():
+    digits = re.sub(r"\.0+$", "", re.sub(r"[,$\s]", "", text))   # "$85,000.00" -> 85000
+    k = re.fullmatch(r"([0-9]+)[kK]", digits)                         # "85k" -> 85000
+    if k:
+        return int(k.group(1)) * 1000
+    if not re.fullmatch(r"[0-9]+", digits):   # only 0-9 ("³" or "٣" are not accepted)
         raise AnswerProblem(f'"{label}": type a number only, for example 90000 (you typed "{_clean(text)[:40]}").')
     return int(digits)
 
@@ -163,8 +169,23 @@ def as_text(text: str) -> str | None:
     return "" if text.strip().lower() == "none" else _clean(text)
 
 
-def as_choice(text: str) -> str | None:
-    return text.strip().lower() if text else None
+def as_choice(text: str, options: dict | None = None, label: str = "") -> str | None:
+    """A dropdown answer. With options ({answer start: saved value}), an answer typed by hand when editing the issue
+    must start with one of the choices; otherwise the reply says which choices there are."""
+    if not text:
+        return None
+    c = text.strip().lower()
+    if options is None:
+        return c
+    hit = next((v for k, v in options.items() if c.startswith(k)), None)
+    if hit is None:
+        shown = " or ".join(dict.fromkeys(f'"{k.capitalize()}"' for k in options))
+        raise AnswerProblem(f'"{label}": choose {shown} (you typed "{_clean(text)[:40]}").')
+    return hit
+
+
+YES_NO = {"yes": "yes", "no": "no"}
+ON_OFF = {"on": "on", "off": "off", "yes": "on", "no": "off"}
 
 
 # ---------------------------------------------------------------- writing TOML values
@@ -219,18 +240,20 @@ def apply(answers: dict, settings_text: str, experience_text: str) -> tuple[str,
         shown = ", ".join(value) if isinstance(value, list) else value
         changed.append(f"{label}: {shown if shown not in ('', []) else 'cleared'}")
 
-    v = as_list(answers.get("titles_1", ""))
+    v = as_list(answers.get("titles_1", ""), "Job titles to look for")
     if v is not None:
         put("[job_titles]", "titles", v, "Job titles")
 
-    r = as_choice(answers.get("remote_only", ""))
+    r = as_choice(answers.get("remote_only", ""), YES_NO, "Remote jobs only?")
     if r:
-        put("[where_you_live]", "remote_only", "yes" if r.startswith("yes") else "no", "Remote jobs only")
+        put("[where_you_live]", "remote_only", r, "Remote jobs only")
     from jobsearch.rules.location import STATES
     state, abbr = as_text(answers.get("state", "")), as_text(answers.get("state_abbreviation", ""))
     if abbr and not re.fullmatch(r"[A-Za-z]{2}", abbr):
         raise AnswerProblem(f'"Your state\'s two-letter abbreviation": type two letters, for example OH (you typed "{abbr}").')
     known = next((a for a, n in STATES.items() if state and state.strip().lower() in (n.lower(), a.lower())), None)
+    if not state and abbr and abbr.upper() in STATES:   # only the abbreviation given: fill in the state's name
+        known = abbr.upper()
     if known:   # a US state: its usual spelling ("texas" -> "Texas", "TX" -> "Texas") and its abbreviation
         if abbr and abbr.upper() != known:
             raise AnswerProblem(f'"Your state" is {STATES[known]}, whose abbreviation is {known}, but '
@@ -240,7 +263,7 @@ def apply(answers: dict, settings_text: str, experience_text: str) -> tuple[str,
         put("[where_you_live]", "state", state, "Your state")
     if abbr is not None or known:
         put("[where_you_live]", "state_abbreviation", (abbr or "").upper(), "State abbreviation")
-    v = as_list(answers.get("cities", ""))
+    v = as_list(answers.get("cities", ""), "Cities where you could work on site")
     if v is not None:
         put("[where_you_live]", "cities", v, "Cities")
 
@@ -251,30 +274,31 @@ def apply(answers: dict, settings_text: str, experience_text: str) -> tuple[str,
         if v is not None:
             put("[salary]", key, v, label)
 
-    for k, key, label in (("must_mention", "description_must_mention", "Description must mention"),
-                          ("skip_titles", "exclude_titles_containing", "Title words to skip"),
-                          ("skip_employers", "exclude_employers", "Employers to skip"),
-                          ("certs_allowed", "certifications_allowed_before_hire", "Certifications allowed before hire")):
-        v = as_list(answers.get(k, ""))
+    for k, key, label, commas in (("must_mention", "description_must_mention", "Description must mention", True),
+                                  ("skip_titles", "exclude_titles_containing", "Title words to skip", True),
+                                  ("skip_employers", "exclude_employers", "Employers to skip", False),
+                                  ("certs_allowed", "certifications_allowed_before_hire", "Certifications allowed before hire", False)):
+        v = as_list(answers.get(k, ""), label, commas)
         if v is not None:
             put("[filters]", key, v, label)
-    c = as_choice(answers.get("cert_check", ""))
+    c = as_choice(answers.get("cert_check", ""), YES_NO, "Check certification requirements?")
     if c:
-        put("[filters]", "check_certifications", "yes" if c.startswith("yes") else "no", "Check certifications")
+        put("[filters]", "check_certifications", c, "Check certifications")
 
     rule = "[[filters.requirement_rule]]"
     rule_block = f'{rule}\nname = "Words that rule out a job"\non = "no"\nterms = []\nreject_when = "required"'
-    v = as_list(answers.get("rule_words", ""))
+    v = as_list(answers.get("rule_words", ""), "Words that rule out a job", True)
     if v is not None:
         put(rule, "terms", v, "Words that rule out a job", append_block=rule_block)
         s = set_value(s, rule, "on", "yes" if v else "no")
         s = set_value(s, rule, "name", "Words that rule out a job")
-    c = as_choice(answers.get("rule_when", ""))
+    c = as_choice(answers.get("rule_when", ""), {"required": "required", "mentioned": "mentioned"},
+                  "Rule out a job when these words are…")
     if c:
-        put(rule, "reject_when", "mentioned" if c.startswith("mentioned") else "required",
+        put(rule, "reject_when", c,
             "Rule out a job when the words are", append_block=rule_block)
 
-    v = as_list(answers.get("companies", ""))
+    v = as_list(answers.get("companies", ""), "Companies to watch")
     if v is not None:
         from jobsearch.adapters.ats import parse_board_link, SUPPORTED_JOB_PAGES
         bad = [x for x in v if not parse_board_link(x)]
@@ -284,15 +308,15 @@ def apply(answers: dict, settings_text: str, experience_text: str) -> tuple[str,
         put("[companies_to_watch]", "job_page_links", v, "Companies to watch")
 
     sk_block = '[skills_matching]\non = "no"\nrequired_keywords = []\nrequired_keywords_rule = "all"\nminimum_skills_matched = 3'
-    c = as_choice(answers.get("skills_on", ""))
+    c = as_choice(answers.get("skills_on", ""), ON_OFF, "Turn on skills-based matching?")
     if c:
-        put("[skills_matching]", "on", "yes" if c.startswith("on") else "no", "Skills-based matching", append_block=sk_block)
-    v = as_list(answers.get("skills_keywords", ""))
+        put("[skills_matching]", "on", "yes" if c == "on" else "no", "Skills-based matching", append_block=sk_block)
+    v = as_list(answers.get("skills_keywords", ""), "Skills-based matching keywords", True)
     if v is not None:
         put("[skills_matching]", "required_keywords", v, "Skills-matching keywords", append_block=sk_block)
-    c = as_choice(answers.get("skills_rule", ""))
+    c = as_choice(answers.get("skills_rule", ""), {"all": "all", "at least one": "any"}, "All keywords, or at least one?")
     if c:
-        put("[skills_matching]", "required_keywords_rule", "any" if c.startswith("at least one") else "all",
+        put("[skills_matching]", "required_keywords_rule", c,
             "Skills-matching keyword rule", append_block=sk_block)
     v = as_number(answers.get("skills_min", ""), "How many of your skills must the listing mention?")
     if v is not None:
@@ -312,9 +336,9 @@ def apply(answers: dict, settings_text: str, experience_text: str) -> tuple[str,
                        f"job title, Jobicy up to {size['jobicy_max_jobs']:,})")
 
     wk_block = '[automatic_weekly_search]\non = "no"\nday = "Friday"'
-    c = as_choice(answers.get("weekly", ""))
+    c = as_choice(answers.get("weekly", ""), ON_OFF, "Automatic weekly searches")
     if c:
-        put("[automatic_weekly_search]", "on", "yes" if c.startswith("on") else "no", "Automatic weekly searches",
+        put("[automatic_weekly_search]", "on", "yes" if c == "on" else "no", "Automatic weekly searches",
             append_block=wk_block)
     d = (answers.get("weekly_day") or "").strip().capitalize()
     if d:
@@ -327,7 +351,7 @@ def apply(answers: dict, settings_text: str, experience_text: str) -> tuple[str,
     if v is not None:
         e = set_value(e, "[tenure]", "years_of_experience", v)
         changed.append(f"Years of experience: {v}")
-    v = as_list(answers.get("certs_held", ""))
+    v = as_list(answers.get("certs_held", ""), "Certifications you hold")
     if v is not None:
         e = set_value(e, "[tenure]", "certifications_held", v)
         changed.append(f"Certifications you hold: {', '.join(v) or 'cleared'}")
@@ -336,7 +360,7 @@ def apply(answers: dict, settings_text: str, experience_text: str) -> tuple[str,
         e, names = replace_skills(e, skills_text)
         changed.append(f"Your skills: {', '.join(names) or 'cleared'}")
 
-    extras = {"run_now": (as_choice(answers.get("run_now", "")) or "").startswith("yes")}
+    extras = {"run_now": as_choice(answers.get("run_now", ""), YES_NO, "Start a search right after saving?") == "yes"}
     return s, e, changed, extras
 
 
@@ -404,6 +428,27 @@ FORM_TEXT = ("titles_1", "state", "state_abbreviation", "cities", "min_single", 
              "certs_held", "companies", "skills_min")
 
 
+def yaml_quote(v: str) -> str:
+    """A YAML double-quoted string that every YAML reader accepts. json.dumps would write an emoji as two
+    "\\ud83c\\udf31" escapes, which libyaml-based readers reject; here it is written as itself."""
+    out = []
+    for ch in v:
+        o = ord(ch)
+        if ch == "\\":
+            out.append("\\\\")
+        elif ch == '"':
+            out.append('\\"')
+        elif ch == "\n":
+            out.append("\\n")
+        elif ch == "\t":
+            out.append("\\t")
+        elif o < 0x20 or o == 0x7F or 0x80 <= o < 0xA0 or o in (0x2028, 0x2029, 0xFEFF) or 0xD800 <= o <= 0xDFFF:
+            out.append(f"\\u{o:04x}")
+        else:
+            out.append(ch)
+    return '"' + "".join(out) + '"'
+
+
 def form_with_choices(form_text: str, choices: dict, answers: dict | None = None) -> str:
     """The questionnaire with the current settings in it: each dropdown preselected on the current choice (its
     `default`), so it never opens on "None", and each text question filled in with the current answer (its `value`).
@@ -414,9 +459,9 @@ def form_with_choices(form_text: str, choices: dict, answers: dict | None = None
         if answers is not None and m and m.group(1) in FORM_TEXT and block.startswith(("  - type: input", "  - type: textarea")):
             lines = [ln for ln in block.split("\n") if not re.match(r"^      value: ", ln)]
             v = str(answers.get(m.group(1)) or "")
-            if v:   # one quoted line: JSON text is valid YAML, and the answer can never become form structure
+            if v:   # one quoted line, so the answer can never become form structure
                 at = next(i for i, ln in enumerate(lines) if ln.startswith("      label: "))
-                lines.insert(at + 1, "      value: " + json.dumps(v))
+                lines.insert(at + 1, "      value: " + yaml_quote(v))
             blocks[n] = "\n".join(lines)
             continue
         if not block.startswith("  - type: dropdown") or not m or m.group(1) not in FORM_CHOICES:
@@ -499,8 +544,10 @@ def main() -> int:
                 else:
                     ok, changed_files = True, (new_s != old_s or new_e != old_e)
                     if changed_files:
-                        reply = ["**Your settings are saved.**", "", "Your answers:", ""] + \
-                                [f"{i}. {c}" for i, c in enumerate(changes, 1)]
+                        # answers in a text block: "@name" or a link in an answer never notifies anyone or becomes a link
+                        fence = chr(96) * 3
+                        reply = ["**Your settings are saved.**", "", "Your answers:", "", fence + "text"] + \
+                                [f"{i}. {c.replace(fence, chr(39) * 3)}" for i, c in enumerate(changes, 1)] + [fence]
                     else:
                         reply = ["**Nothing changed:** every answer was the same as your current settings."]
                     reply += ["", "Your settings now:", "", "```text", check.stdout.strip()[-3000:], "```"]
@@ -513,6 +560,13 @@ def main() -> int:
             except tomllib.TOMLDecodeError as e:
                 reply = ["**Your settings were not saved.** A settings file in JOB_SEARCH_SETTINGS could not be read "
                          f"({e}). It was probably changed by hand. Ask the person who shared this tool for help."]
+            except Exception as e:  # noqa: BLE001 — an unexpected problem still gets a reply, and nothing is saved
+                SETTINGS.write_text(old_s)
+                EXPERIENCE.write_text(old_e)
+                ok, changed_files, run_now = False, False, False
+                reply = ["**Your settings were not saved.** Something unexpected went wrong while reading your answers "
+                         f"({type(e).__name__}). Check each answer for unusual characters, then edit this issue "
+                         "(the **...** menu, then **Edit**) to try again."]
     (OUT / "questionnaire_reply.md").write_text("\n".join(reply) + "\n")
     (OUT / "questionnaire_ok.txt").write_text("yes" if ok else "no")
     (OUT / "questionnaire_changed.txt").write_text("yes" if changed_files else "no")
@@ -594,8 +648,18 @@ def post_reply() -> int:
         with urllib.request.urlopen(req, timeout=30) as r:
             return json.loads(r.read() or b"{}")
 
+    # what the workflow's later steps did: the settings may not have been pushed, or the form not filled in
+    saved = os.environ.get("SAVE_OUTCOME", "") != "failure"
+    if not saved:
+        body = body.replace("**Your settings are saved.**",
+                            "**Your settings were NOT saved:** GitHub could not store them. Edit this issue and save it "
+                            "(the **...** menu, then **Edit**, then **Update comment**) to try again.")
+    if os.environ.get("FORM_OUTCOME", "") == "failure":
+        body = body.replace(" It opens with your current answers already filled in.",
+                            " This time the questionnaire could not be filled in with your answers, so check every "
+                            "answer, including the dropdowns, before you click **Create**.")
     call("POST", f"issues/{number}/comments", {"body": body})
-    if (OUT / "questionnaire_ok.txt").read_text().strip() == "yes":
+    if saved and (OUT / "questionnaire_ok.txt").read_text().strip() == "yes":
         call("PATCH", f"issues/{number}", {"state": "closed", "state_reason": "completed"})
     return 0
 

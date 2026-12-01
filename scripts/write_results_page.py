@@ -22,11 +22,11 @@ def main() -> int:
         record_shown(ROOT / "data/jobs.sqlite", json.loads(outbox_p.read_text()).get("notification_ids", []))
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
-        base = f"{os.environ.get('GITHUB_SERVER_URL', 'https://github.com')}/{os.environ.get('GITHUB_REPOSITORY', '')}/blob/main/{results_folder.FOLDER}/"
+        base = f"{os.environ.get('GITHUB_SERVER_URL', 'https://github.com')}/{os.environ.get('GITHUB_REPOSITORY', '')}/blob/{os.environ.get('GITHUB_REF_NAME') or 'main'}/{results_folder.FOLDER}/"
         repo_url = f"{os.environ.get('GITHUB_SERVER_URL', 'https://github.com')}/{os.environ.get('GITHUB_REPOSITORY', '')}/"
         # links on the results page are relative to the folder; on the Actions page they must be full links
         text = (out["text"].replace("](REPORT_", "](" + base + "REPORT_")
-                .replace("](../../../", "](" + repo_url).replace("](../", "](" + repo_url + "blob/main/"))
+                .replace("](../../../", "](" + repo_url).replace("](../", "](" + repo_url + f"blob/{os.environ.get('GITHUB_REF_NAME') or 'main'}/"))
         with open(summary, "a") as f:
             f.write(text + f"\n\nAll results: {base}README.md\n")
     print(f"Updated {results_folder.FOLDER}: {out['report'] or 'no search yet'}")

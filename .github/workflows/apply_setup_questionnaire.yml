@@ -16,13 +16,14 @@ on:
 
 permissions: {}   # no access by default; the job below gets only what it needs
 
-concurrency:
-  group: weekly-job-search   # never change settings while a search is saving results
-  cancel-in-progress: false
-
 jobs:
   apply:
     if: startsWith(github.event.issue.title, 'Job search setup')
+    # One questionnaire at a time, separate from searches: a reply never waits for a search to finish, and a
+    # waiting questionnaire is never cancelled by a search. (Searches save other files, so the two never clash.)
+    concurrency:
+      group: job-search-settings
+      cancel-in-progress: false
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -52,6 +53,7 @@ jobs:
           echo "ok=$(cat out/questionnaire_ok.txt)" >> "$GITHUB_OUTPUT"
 
       - name: Save the settings
+        id: save
         if: steps.apply.outputs.changed == 'yes'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -64,7 +66,7 @@ jobs:
           for attempt in 1 2 3 4; do
             git push && exit 0
             sleep $((attempt * 5))
-            git pull --rebase --no-edit origin "${GITHUB_REF_NAME}" || git rebase --abort
+            git pull --rebase --no-edit origin "${GITHUB_REF_NAME}" || git rebase --abort || true
           done
           echo "::error::The settings could not be saved. Edit the questionnaire issue and save it to try again."
           exit 1
@@ -79,6 +81,7 @@ jobs:
         run: python scripts/apply_questionnaire.py --start-search
 
       - name: Fill in the questionnaire with your current answers
+        id: fill
         if: steps.apply.outputs.ok == 'yes'
         continue-on-error: true   # your settings are already saved; this only fills in the form for next time
         env:
@@ -95,7 +98,7 @@ jobs:
           for attempt in 1 2 3 4; do
             git push && exit 0
             sleep $((attempt * 5))
-            git pull --rebase --no-edit origin "${GITHUB_REF_NAME}" || git rebase --abort
+            git pull --rebase --no-edit origin "${GITHUB_REF_NAME}" || git rebase --abort || true
           done
           exit 1
 
@@ -104,4 +107,6 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           ISSUE_NUMBER: ${{ github.event.issue.number }}
+          SAVE_OUTCOME: ${{ steps.save.outcome }}   # the reply says "NOT saved" and keeps the issue open on failure
+          FORM_OUTCOME: ${{ steps.fill.outcome }}
         run: python scripts/apply_questionnaire.py --reply

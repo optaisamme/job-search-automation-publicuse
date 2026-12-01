@@ -271,7 +271,7 @@ def test_form_explains_the_web_search_key_but_never_asks_for_it():
 
 
 def test_linkedin_style_skills_and_quoted_keywords_work():
-    assert q.as_list('Salesforce, "data analysis", “program management”') == ["Salesforce", "data analysis", "program management"]
+    assert q.as_list('Salesforce, "data analysis", “program management”', commas=True) == ["Salesforce", "data analysis", "program management"]
     e, names = q.replace_skills(EXPERIENCE, "Customer Relationship Management (CRM)\nData Collection\n\"Community Engagement\"")
     skills = tomllib.loads(e)["skills"]
     assert names == ["Customer Relationship Management (CRM)", "Data Collection", "Community Engagement"]
@@ -425,3 +425,66 @@ def test_state_is_saved_in_its_usual_spelling():
     assert st(state="Puerto Rico", state_abbreviation="PR")["state"] == "Puerto Rico"   # not in the list: kept as typed
     with pytest.raises(q.AnswerProblem):
         st(state="Texas", state_abbreviation="NM")
+
+
+def test_names_with_commas_stay_whole_and_answers_are_checked():
+    """Review 2026-12-01: "Director, Development" was saved as two titles; "Acme Staffing, Inc." as two employers
+    ("Inc." then hid most companies); dropdown text typed by hand was saved as the opposite; "³" crashed the step."""
+    s = lambda **a: tomllib.loads(q.build_settings(q.parse_issue_body(form(**a)))[0])
+    st = s(titles_1="Director, Development\nManager, Data Analytics", skip_employers="Acme Staffing, Inc.",
+           cities="Santa Fe, NM", skip_titles="Intern, Volunteer")
+    assert st["job_titles"]["titles"] == ["Director, Development", "Manager, Data Analytics"]
+    assert st["filters"]["exclude_employers"] == ["Acme Staffing, Inc."] and st["where_you_live"]["cities"] == ["Santa Fe, NM"]
+    assert st["filters"]["exclude_titles_containing"] == ["Intern", "Volunteer"]   # word lists: commas still separate
+    assert s(titles_1="X", weekly="Yes")["automatic_weekly_search"]["on"] == "yes"
+    for bad in (dict(weekly="Sometimes"), dict(remote_only="Remote only"), dict(years="³"), dict(min_single="lots")):
+        with pytest.raises(q.AnswerProblem):
+            s(titles_1="X", **bad)
+    assert s(titles_1="X", min_single="$85,000.00")["salary"]["minimum_single_salary"] == 85000
+    assert s(titles_1="X", min_single="85k")["salary"]["minimum_single_salary"] == 85000
+    st = s(titles_1="X", state_abbreviation="tx")["where_you_live"]
+    assert (st["state"], st["state_abbreviation"]) == ("Texas", "TX")
+
+
+def test_filled_in_form_is_read_by_every_yaml_reader_and_reply_never_mentions_anyone(tmp_path, monkeypatch):
+    """Review 2026-12-01: an emoji was written as two \\ud83c-style escapes, which libyaml-based readers reject;
+    "@name" in an answer would have notified that GitHub user."""
+    import yaml
+    s, e, _, _ = q.build_settings(q.parse_issue_body(form(titles_1="Community Organizer 🌱\nEngineer @acme")))
+    for name, path, text in (("FORM", tmp_path / "f.yml", q.FORM.read_text()), ("SETTINGS", tmp_path / "s.toml", s),
+                             ("EXPERIENCE", tmp_path / "e.toml", e)):
+        path.write_text(text)
+        monkeypatch.setattr(q, name, path)
+    monkeypatch.setenv("GITHUB_REPOSITORY", "someone/my-job-search")
+    q.update_form()
+    for loader in [yaml.SafeLoader] + ([yaml.CSafeLoader] if hasattr(yaml, "CSafeLoader") else []):
+        f = yaml.load((tmp_path / "f.yml").read_text(), Loader=loader)
+        assert next(b for b in f["body"] if b.get("id") == "titles_1")["attributes"]["value"] == "Community Organizer 🌱\nEngineer @acme"
+    # the reply lists answers inside a text block
+    monkeypatch.setattr(q, "OUT", tmp_path / "out")
+    monkeypatch.setenv("ISSUE_BODY", form(titles_1="Engineer @acme"))
+    monkeypatch.setenv("AUTHOR_ASSOCIATION", "OWNER")
+    monkeypatch.setattr(q.subprocess, "run", lambda *a, **k: type("R", (), {"returncode": 0, "stdout": "Settings OK."})())
+    q.main()
+    reply = (tmp_path / "out/questionnaire_reply.md").read_text()
+    head, block = reply.split("```text", 1)[0], reply.split("```text", 1)[1].split("```", 1)[0]
+    assert "@acme" in block and "@acme" not in head
+
+
+def test_reply_says_not_saved_and_keeps_the_issue_open_when_the_save_failed(tmp_path, monkeypatch):
+    calls = []
+    out = tmp_path / "out"; out.mkdir()
+    (out / "questionnaire_reply.md").write_text("**Your settings are saved.**\n\nIt opens with your current answers already filled in.\n")
+    (out / "questionnaire_ok.txt").write_text("yes")
+    monkeypatch.setattr(q, "OUT", out)
+    for k, v in (("GITHUB_REPOSITORY", "someone/x"), ("GITHUB_TOKEN", "t"), ("ISSUE_NUMBER", "1"), ("SAVE_OUTCOME", "failure")):
+        monkeypatch.setenv(k, v)
+
+    class R:
+        def __init__(self, req): calls.append((req.get_method(), req.full_url, req.data))
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def read(self): return b"{}"
+    monkeypatch.setattr("urllib.request.urlopen", lambda req, timeout=30: R(req))
+    q.post_reply()
+    assert len(calls) == 1 and b"NOT saved" in calls[0][2]   # one comment, and the issue is not closed

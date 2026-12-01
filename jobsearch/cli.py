@@ -115,7 +115,7 @@ def main(argv=None) -> int:
             prof, exp = pipeline.load_config(root)
         except Exception as e:  # noqa: BLE001 — shown to non-technical users
             print(f"SETTINGS PROBLEM: {e}")
-            print("Open the file named above, fix the line mentioned (often a missing quote, comma or bracket), and save.")
+            print("Answer the setup questionnaire again (Issues tab, New issue, Job search setup): it rewrites the settings files.")
             return 1
         from .criteria import CRITERIA
         C = CRITERIA
@@ -156,6 +156,9 @@ def main(argv=None) -> int:
         if sm.active and sm.minimum and not sm.skills:
             print("Note: skills-based matching is on, but you have not listed any skills yet (questionnaire Step 6), "
                   "so it will not find any jobs until you add some.")
+        elif sm.active and sm.minimum > len(sm.skills):
+            print(f"Note: skills-based matching needs {sm.minimum} of your skills, but you listed only {len(sm.skills)}, "
+                  "so it cannot find any jobs. Lower the number or add skills in the questionnaire.")
         import tomllib as _t
         from .pipeline import SETTINGS_DIR
         try:
