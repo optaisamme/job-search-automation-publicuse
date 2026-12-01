@@ -81,8 +81,8 @@ Open the **JOB_SEARCH_RESULTS** folder in your repository (on the **Code** tab).
 
 1. **Turn on automatic weekly searches (they start OFF):**
    a. In the setup questionnaire, choose **On** for "Automatic weekly searches" and pick a day.
-   b. The search starts around 13:47 UTC on that day (about 6:47 AM Mountain in winter, 7:47 AM
-      in summer).
+   b. The search starts around 13:47 UTC on that day (8:47 AM Eastern Standard Time, 5:47 AM
+      Pacific).
    c. Once a day, GitHub starts a quick check to see whether today is your day. On other days,
       and while weekly searches are off, it stops after a few seconds without searching. The
       Actions tab shows those as short runs with the search skipped.

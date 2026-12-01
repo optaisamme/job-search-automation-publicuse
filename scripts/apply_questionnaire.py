@@ -229,7 +229,7 @@ def apply(answers: dict, settings_text: str, experience_text: str) -> tuple[str,
     from jobsearch.rules.location import STATES
     state, abbr = as_text(answers.get("state", "")), as_text(answers.get("state_abbreviation", ""))
     if abbr and not re.fullmatch(r"[A-Za-z]{2}", abbr):
-        raise AnswerProblem(f'"Your state\'s two-letter abbreviation": type two letters, for example NM (you typed "{abbr}").')
+        raise AnswerProblem(f'"Your state\'s two-letter abbreviation": type two letters, for example OH (you typed "{abbr}").')
     known = next((a for a, n in STATES.items() if state and state.strip().lower() in (n.lower(), a.lower())), None)
     if known:   # a US state: its usual spelling ("texas" -> "Texas", "TX" -> "Texas") and its abbreviation
         if abbr and abbr.upper() != known:

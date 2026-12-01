@@ -28,7 +28,12 @@ SHORTER = [("No employer-advertised salary found", "no salary listed"),
            ("Remote, but country/state eligibility not stated", "remote, but which states can apply is not stated"),
            ("Salary seen only on a third-party source; not confirmed on employer posting", "salary only on a job site's copy"),
            ("posting content not confirmed on employer/ATS source", "Posting only seen on a job site"),
-           ("Required vs preferred unclear for", "unclear whether required:")]
+           ("Required vs preferred unclear for", "unclear whether required:"),
+           ("Hourly/contract compensation only; held separately (no conversion policy approved)",
+            "pay is per hour or per contract; check it yourself"),
+           ("Multiple salary bands; band applicable to your state not determinable",
+            "several pay ranges; which one applies to your state is not clear"),
+           ("Allowed-state list omits ", "hires only in listed states, not ")]
 OLD_PREFIX = {"salary: ": "Salary: ", "location: ": "Location: ", "cloud: ": "Salesforce Cloud: ",
               "certifications: ": "Certifications: "}   # wording saved by searches before 2026-11-04
 LINK_WORDS = ("application route:", "application link", "link not checked", "closed:", "no longer open:")
@@ -140,7 +145,10 @@ def _fit_cell(r) -> str:
     fit = _j(r, "fit", {}) or {}
     if not fit:
         return ""
-    parts = [f"{len(fit.get('strong') or [])} skills match"]
+    parts = [] if fit.get("skills_listed") == 0 else [f"{len(fit.get('strong') or [])} skills match"]
+    y = fit.get("years") or {}
+    if y.get("asked"):   # the questionnaire promises: jobs asking for more years are flagged, never removed
+        parts.append(f"asks {y['asked']}+ years (you: {y['yours']:g})")
     import re
     missing = [re.sub(r"\s*\(.*?\)", "", g["skill"]) for g in (fit.get("gaps") or []) if g.get("required")][:3]
     if missing:
@@ -253,7 +261,8 @@ def build(store, run_info: dict, out_dir: Path, title: str = "Job Search Report"
     if run_info.get("fixtures"):
         md += ["**TEST DATA** (not live listings).", ""]
     md += [f"Totals for this search: match all your rules {len(q)} | need checking {len(nv)} | hourly or contract {len(held)} | "
-           f"did not match {len(rej)} ({len(near)} near misses listed; {len(rej) - len(near)} failed 2 or more rules) | "
+           f"did not match {len(rej)} ({len(near)} near miss{'es' if len(near) != 1 else ''} listed; "
+           f"{len(rej) - len(near)} failed 2 or more rules) | "
            f"no longer open {len(closed)}",
            ""]
     md += must_mention_note(run_info.get("counts") or {})

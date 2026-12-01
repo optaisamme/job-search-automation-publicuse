@@ -47,7 +47,7 @@ def _current_sections(db) -> list[str]:
     from .report import near_misses
     near = near_misses(db)
     look = needs_employer_posting(db)
-    from .report import _label, _salary_cell, near_miss_reason, unchecked_note, near_miss_link
+    from .report import _label, _salary_cell, unchecked_note, near_miss_link, _plain_reason
     from .skills_match import SKILLS_FAMILY
 
     def match_rows(rows, skills=False):
@@ -57,8 +57,8 @@ def _current_sections(db) -> list[str]:
         for r in rows:
             ver = _j(r["verification"], {}) or {}
             link = ver.get("apply_url") or r["apply_url"] or r["canonical_url"] or ""
-            route = (" (third-party site, link not checked)" if (ver.get("detail") or "").startswith("Listed in the Himalayas job feed")
-                     else " (third-party site)" if ver.get("apply_route") == "third_party" else "")
+            route = (" (Himalayas listing, not opened)" if (ver.get("detail") or "").startswith("Listed in the Himalayas job feed")
+                     else " (job site)" if ver.get("apply_route") == "third_party" else "")   # the same words as the reports
             sk = f"{_cell(skills_matched_cell(r))} | " if skills else ""
             out.append(f"| {_cell(_label(r))} | {_cell(r['employer'])} | {sk}{_cell(_salary_cell(r))} | "
                        f"{_cell(r['location_text'])} | [Apply]({link}){route} | {(r['first_seen'] or '')[:10]} |")
@@ -75,11 +75,15 @@ def _current_sections(db) -> list[str]:
     L += ["", f"## Near Misses: Jobs that did not match one of your rules ({len(near)})", ""]
     if near:
         from .sources_summary import found_by
-        L += ["| Job | Company | Why it did not match | Link | Found by | First found |", "|---|---|---|---|---|---|"]
-        for r in near:
-            why = "; ".join(near_miss_reason(x) for x in (_j(r["reasons"], []) or [])) + unchecked_note(r)
+        L += ["Newest first, 100 at most.", "",
+              "| Job | Company | Why it did not match | Link | Found by | First found |", "|---|---|---|---|---|---|"]
+        for r in near[:100]:
+            # the same plain wording as the reports
+            why = "; ".join(_plain_reason(x, short_pay=True) for x in (_j(r["reasons"], []) or [])) + unchecked_note(r)
             L.append(f"| {_cell(_label(r))} | {_cell(r['employer'])} | {_cell(why)} | "
                      f"[Link]({near_miss_link(r)}) | {_cell(found_by(r))} | {(r['first_seen'] or '')[:10]} |")
+        if len(near) > 100:
+            L += ["", f"{len(near) - 100} more are not shown."]
     else:
         L.append("None right now.")
     L += ["", f"## Jobs whose link could not be checked automatically ({len(look)})", "",
@@ -103,7 +107,7 @@ def _current_sections(db) -> list[str]:
         for r in check:
             ver = _j(r["verification"], {}) or {}
             link = ver.get("apply_url") or r["apply_url"] or r["canonical_url"] or ""
-            L.append(f"| {_cell(_label(r))} | {_cell(r['employer'])} | {_cell('; '.join(near_miss_reason(x) for x in _j(r['reasons'], [])))} | [Link]({link}) |")
+            L.append(f"| {_cell(_label(r))} | {_cell(r['employer'])} | {_cell('; '.join(_plain_reason(x, short_pay=True) for x in _j(r['reasons'], [])))} | [Link]({link}) |")
     else:
         L.append("None right now.")
     return L
@@ -214,16 +218,22 @@ def write(root: Path) -> dict:
             R += ["Nothing new in this search."
                   + (" The jobs below were already reported earlier." if c.get("qualified") or c.get("needs_verification") else ""), ""]
         full_p = root / "out/full_report.md"
-        if not full_p.exists():   # no full report from this search: show the current lists instead
-            R += current
-        else:   # each job is listed once, in the full report (the current lists are on the folder's main page)
-            full = full_p.read_text()
+        started = f"Search started: {(last['started_at'] or '')[:16].replace('T', ' ')} UTC"
+        full = full_p.read_text() if full_p.exists() else ""
+        if started not in full:
+            full = ""   # left over from another search
+        report_file = folder / name
+        if full:   # each job is listed once, in the full report (the current lists are on the folder's main page)
             full = re.sub(r"^# .*\n", "", full, count=1)
             full = re.sub(r"(?m)^### ", "#### ", full)
             full = re.sub(r"(?m)^## ", "### ", full)
             R += ["", "## Full report: jobs found in this search", "", full]
-        report_file = folder / name
-        report_file.write_text("\n".join(R) + "\n")
+            report_file.write_text("\n".join(R) + "\n")
+        elif not report_file.exists():   # no full report from this search: show the current lists instead
+            R += current
+            report_file.write_text("\n".join(R) + "\n")
+        # otherwise this search did not finish (for example the settings check failed): the earlier search's
+        # report is kept as it was
 
     reports = sorted(folder.glob("REPORT_*.md"), reverse=True)
     I = ["# JOB SEARCH RESULTS", "",

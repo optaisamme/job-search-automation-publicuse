@@ -243,7 +243,7 @@ def run(root: Path, db_path: Path, dry_run: bool = False, sources: list[str] | N
         st = SourceStatus(name)
         ad = ADAPTERS[name](client, ctx)
         got = ad.run(st)
-        st.fetched = len(got)
+        st.fetched = max(len(got), getattr(ad, "total_read", 0) or 0)   # careers pages: every job read
         statuses.append(st)
         raw.extend(got)
 

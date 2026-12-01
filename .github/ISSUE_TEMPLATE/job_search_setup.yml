@@ -64,12 +64,12 @@ body:
     id: state
     attributes:
       label: Your state
-      description: "Full state name. Jobs that cannot hire in your state are left out. Example: New Mexico"
+      description: "Full state name. Jobs that cannot hire in your state are left out. Example: Ohio"
   - type: input
     id: state_abbreviation
     attributes:
       label: Your state's two-letter abbreviation
-      description: "Example: NM"
+      description: "Example: OH"
   - type: textarea
     id: cities
     attributes:
@@ -266,7 +266,7 @@ body:
     id: weekly_day
     attributes:
       label: Day for automatic weekly searches
-      description: The search starts around 13:47 UTC (about 6:47 AM Mountain in winter, 7:47 AM in summer).
+      description: "The search starts around 13:47 UTC (8:47 AM Eastern Standard Time, 5:47 AM Pacific)."
       options:
         - Monday
         - Tuesday

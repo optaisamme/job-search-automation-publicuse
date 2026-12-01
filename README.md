@@ -75,7 +75,7 @@ Also:
 1. **Actions tab:** shows whether a search worked (green check) or needs a fix (red X).
    Click a finished search to see its results right on that page.
 
-Times are in UTC. Mountain Time is UTC minus 7 hours in winter and minus 6 in summer.
+Times are in UTC (Coordinated Universal Time): 13:47 UTC is 8:47 AM Eastern Standard Time and 5:47 AM Pacific.
 
 ---
 
@@ -186,7 +186,7 @@ links on the results page for those.
 5. **Checks the application link** to make sure the job is still open.
    Himalayas blocks automated link checks. A Himalayas job counts as open when Himalayas'
    own job feed listed it during the search and its closing date has not passed. These
-   jobs are marked **"third-party site, link not checked."**
+   jobs are marked **"Himalayas listing, not opened."**
 6. **Compares each job with your experience.**
 7. **Saves the results** in [JOB_SEARCH_RESULTS](JOB_SEARCH_RESULTS).
 

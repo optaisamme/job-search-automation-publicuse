@@ -876,7 +876,7 @@ def test_near_miss_row_names_rules_that_could_not_be_checked():
          "rules": _json.dumps([{"rule": "location", "outcome": "fail"}, {"rule": "salary", "outcome": "unclear"},
                                {"rule": "certifications", "outcome": "unclear"}])}
     row = next(l for l in _reject_table([r]) if l.startswith("| Data Analyst") or "Acme" in l)
-    assert "Location: Allowed-state list omits New Mexico (other rules could not be checked: Salary, Certifications)" in row
+    assert "Location: hires only in listed states, not New Mexico (other rules could not be checked: Salary, Certifications)" in row
 
 
 
@@ -1171,3 +1171,37 @@ def test_first_search_report_lists_its_matches_as_new(root):
     assert "First search: 1 job that matches all your rules" in rep and "already reported earlier" not in rep
     run(root, c)                                                       # second search: nothing new
     assert new_in_run(Store(root / "data/jobs.sqlite").db, first + 1)[0] == []
+
+
+def test_a_search_that_did_not_finish_never_rewrites_the_last_report(root):
+    """write_results_page runs even when a search fails; the previous report must stay as it was."""
+    from jobsearch import results_folder
+    c = FakeClient()
+    setup_board(c, [gh_job(1, "Salesforce Administrator")])
+    run(root, c)
+    out = results_folder.write(root)
+    before = open(out["report"]).read()
+    assert "Full report: jobs found in this search" in before
+    (root / "out/full_report.md").unlink()          # the next search failed before writing its report
+    out2 = results_folder.write(root)
+    assert open(out2["report"]).read() == before
+
+
+def test_smartrecruiters_reads_every_page_and_counts_every_job():
+    """SmartRecruiters returns 100 jobs per page; a company with 150 jobs needs two pages (seen live: BoschGroup 5,172)."""
+    from jobsearch.adapters.ats import AtsWatchlistAdapter
+    from jobsearch.adapters.base import SourceStatus
+    from jobsearch.titles import TitleMatcher
+    c = FakeClient()
+    base = "https://api.smartrecruiters.com/v1/companies/acme/postings"
+    page1 = [{"id": str(i), "name": f"Warehouse Associate {i}"} for i in range(100)]
+    page2 = [{"id": str(100 + i), "name": f"Driver {i}"} for i in range(49)] + [{"id": "999", "name": "Program Manager"}]
+    c.set(base + "?limit=100&offset=0", {"totalFound": 150, "content": page1})
+    c.set(base + "?limit=100&offset=100", {"totalFound": 150, "content": page2})
+    c.set(base + "/999", {"id": "999", "name": "Program Manager", "active": True, "company": {"name": "Acme"},
+                          "location": {"remote": True, "country": "us"}, "jobAd": {"sections": {"jobDescription": {"text": "Lead programs."}}}})
+    m = TitleMatcher({"titles": [{"track": "", "family": "x", "plain_titles": ["Program Manager"], "require_any": []}],
+                      "title_rules": {}, "skills_matching": {}}, [])
+    ad = AtsWatchlistAdapter(c, {"boards": {"smartrecruiters": [{"board": "acme", "employer": "Acme"}]}, "title_matcher": m})
+    got = ad.search(SourceStatus("ats_watchlist"))
+    assert [p.title for p in got] == ["Program Manager"] and ad.total_read == 150

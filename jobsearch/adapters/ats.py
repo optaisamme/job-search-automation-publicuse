@@ -232,6 +232,7 @@ class AtsWatchlistAdapter(Adapter):
         matcher = self.ctx["title_matcher"]
         out: list[RawPosting] = []
         per = {}
+        self.total_read = 0   # every job read on every careers page ("Listings checked"), not only the matches
         for ats, entries in boards.items():
             for entry in entries:
                 slug, employer = entry["board"], entry.get("employer")
@@ -259,7 +260,9 @@ class AtsWatchlistAdapter(Adapter):
             if r.status >= 400:
                 raise RuntimeError(f"HTTP {r.status}")
             emp = employer or _gh_company(c, slug)
-            for j in r.json().get("jobs", []):
+            jobs = r.json().get("jobs", [])
+            self.total_read += len(jobs)
+            for j in jobs:
                 if matcher.match(j.get("title", ""), html_to_text(j.get("content"))):
                     p = gh_job(c, slug, str(j["id"]), emp)  # detail call for pay ranges / requisition id
                     if p:
@@ -269,8 +272,11 @@ class AtsWatchlistAdapter(Adapter):
             while True:  # documented limit/skip pagination keeps large boards bounded
                 r = c.get(f"https://api.lever.co/v0/postings/{slug}?mode=json&limit=100&skip={skip}")
                 if r.status >= 400:
+                    if skip:
+                        break   # keep the pages already read
                     raise RuntimeError(f"HTTP {r.status}")
                 page = r.json()
+                self.total_read += len(page)
                 for j in page:
                     p = _lever_posting(j, slug, employer)
                     if matcher.match(p.title, p.description_text):
@@ -279,17 +285,29 @@ class AtsWatchlistAdapter(Adapter):
                     break
                 skip += 100
         elif ats == "ashby":
-            for j in ashby_board(c, slug):
+            jobs = list(ashby_board(c, slug))
+            self.total_read += len(jobs)
+            for j in jobs:
                 p = _ashby_posting(j, slug, employer)
                 if matcher.match(p.title, p.description_text):
                     res.append(p)
         elif ats == "smartrecruiters":
-            r = c.get(f"https://api.smartrecruiters.com/v1/companies/{slug}/postings?limit=100")
-            if r.status >= 400:
-                raise RuntimeError(f"HTTP {r.status}")
-            for j in r.json().get("content", []):
-                if matcher.match_title(j.get("name", "")):  # title pre-screen; description checked after detail
-                    p = sr_job(c, slug, str(j["id"]), employer)
-                    if p and matcher.match(p.title, p.description_text):
-                        res.append(p)
+            offset = 0
+            while True:   # 100 per page; large companies have thousands (pages are read up to 5,000 jobs)
+                r = c.get(f"https://api.smartrecruiters.com/v1/companies/{slug}/postings?limit=100&offset={offset}")
+                if r.status >= 400:
+                    if offset:
+                        break   # keep the pages already read
+                    raise RuntimeError(f"HTTP {r.status}")
+                data = r.json()
+                page = data.get("content", []) or []
+                self.total_read += len(page)
+                for j in page:
+                    if matcher.match_title(j.get("name", "")):  # title pre-screen; description checked after detail
+                        p = sr_job(c, slug, str(j["id"]), employer)
+                        if p and matcher.match(p.title, p.description_text):
+                            res.append(p)
+                offset += len(page)
+                if len(page) < 100 or offset >= min(int(data.get("totalFound") or 0), 5000):
+                    break
         return res

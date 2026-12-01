@@ -29,9 +29,16 @@ def word_forms(w: str) -> str:
     return re.escape(w) + "s?"
 
 
-def _phrase(words: str) -> str:
-    """A whole word or phrase, each word singular or plural, any capitals (applied with re.I)."""
-    return r"(?<![A-Za-z0-9])" + r"\s+".join(word_forms(w) for w in words.split()) + r"(?![A-Za-z0-9])"
+def words(text: str) -> list[str]:
+    """The words of a title or phrase, without symbols between them: "R&D", "C++" and "C#" stay whole;
+    "Front-End" is two words; a trailing period ("Sr.") is dropped."""
+    return [w.rstrip(".") for w in re.findall(r"[A-Za-z0-9][A-Za-z0-9'’&+#.]*", text or "") if w.rstrip(".")]
+
+
+def _phrase(text: str) -> str:
+    """A whole word or phrase, each word singular or plural, any capitals (applied with re.I). Words may be
+    separated by spaces, hyphens or slashes: "on call" also finds "on-call"."""
+    return r"(?<![A-Za-z0-9])" + r"[\s\-–/]+".join(word_forms(w) for w in words(text)) + r"(?![A-Za-z0-9])"
 
 
 class TitleMatcher:
@@ -42,8 +49,10 @@ class TitleMatcher:
         for t in profile.get("titles", []):
             # all of the title's words, in any order: "Data Analyst" also finds "Analyst, Data" and "Senior Data Analyst";
             # each word also matches its singular or plural ("Victims Advocate" finds "Victim Advocate")
-            pats = [_c("".join(r"(?=.*\b" + word_forms(w) + r"(?!\w))" for w in pt.split()))
-                    for pt in t.get("plain_titles", []) if pt.split()]
+            # symbols between words are ignored: "Monitoring & Evaluation Officer", "Director - Programs" and
+            # "Program Manager (Remote)" match the same listing titles as without them
+            pats = [_c("".join(r"(?=.*(?<![A-Za-z0-9])" + word_forms(w) + r"(?![A-Za-z0-9]))" for w in words(pt)))
+                    for pt in t.get("plain_titles", []) if words(pt)]
             if pats:
                 self.families.append({"track": t["track"], "family": t["family"], "include": pats,
                                       "require_any": [w.lower() for w in t.get("require_any", [])]})

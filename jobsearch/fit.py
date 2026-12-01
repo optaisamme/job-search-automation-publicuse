@@ -57,8 +57,11 @@ def assess(segments: list[Segment], exp_profile: dict, cert_result_data: dict | 
             n = int(m.group(1))
             if 0 < n < 30:
                 years_req.append((n, s))
+    years_asked = None
     if years_req and documented > 0:  # only compared when the user filled in their years
         n, s = max(years_req, key=lambda x: x[0])
+        if n > documented:
+            years_asked = {"asked": n, "yours": documented}
         note = f"Requires {n}+ years ({excerpt(s.text, 120)}); your profile lists {documented:g} years of experience"
         if n > documented + 1 and (s.section == "required" or REQ_WORDS.search(s.text)):
             mandatory_unsupported.append(note)
@@ -76,4 +79,5 @@ def assess(segments: list[Segment], exp_profile: dict, cert_result_data: dict | 
     elif gaps:
         summary_bits.append("Gaps (not documented): " + ", ".join(g["skill"] for g in gaps[:4]))
     return {"strong": strong, "transferable": transferable, "gaps": gaps,
-            "mandatory_unsupported": mandatory_unsupported, "summary": "; ".join(summary_bits)}
+            "mandatory_unsupported": mandatory_unsupported, "summary": "; ".join(summary_bits),
+            "years": years_asked, "skills_listed": len(exp_profile.get("skills", []) or [])}

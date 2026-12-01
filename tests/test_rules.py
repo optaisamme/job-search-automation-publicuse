@@ -671,3 +671,12 @@ def test_remote_in_the_job_title_counts_as_advertised_remote():
     r = location.evaluate("", None, "Manage our Salesforce org.", "u", False, None, "Salesforce Administrator (US, Remote)")
     assert r.data.get("remote") is True and r.outcome != FAIL
     assert location.evaluate("", None, "Manage our Salesforce org.", "u", False, None, "Salesforce Administrator").outcome == FAIL
+
+
+def test_jobs_asking_for_more_years_are_flagged_in_the_fit_column():
+    from jobsearch import fit
+    from jobsearch.report import _fit_cell
+    f = fit.assess(segment("Requirements:\n- 8+ years of program management experience required."),
+                   {"skills": [], "tenure": {"years_of_experience": 1}})
+    cell = _fit_cell({"fit": __import__("json").dumps(f)})
+    assert "asks 8+ years (you: 1)" in cell and "skills match" not in cell   # no skills listed: no "0 skills match"
