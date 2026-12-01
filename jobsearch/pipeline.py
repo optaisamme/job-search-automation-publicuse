@@ -170,6 +170,24 @@ def plain_name(s: str | None) -> str | None:
     return re.sub(r"\s+", " ", s).strip()
 
 
+def _clean_posting(p) -> None:
+    """Text fields as text: a job page can give a title, employer or date as a list or an object."""
+    def text(v):
+        if v is None or isinstance(v, str):
+            return v
+        if isinstance(v, dict):
+            return text(v.get("name") or v.get("value") or "")
+        if isinstance(v, (list, tuple)):
+            return "; ".join(t for t in (text(x) for x in v) if t)
+        return str(v)
+    for f in ("title", "employer", "description_text", "location_text", "published_date", "requisition_id", "source_url",
+              "canonical_url", "apply_url"):
+        if hasattr(p, f):
+            setattr(p, f, text(getattr(p, f)))
+    p.title, p.employer = p.title or "", p.employer or ""
+    p.description_text, p.location_text = p.description_text or "", p.location_text or ""
+
+
 def _record(p: RawPosting, match: dict, ev: dict, ver: Verification | None, status: str, reasons: list[str]) -> dict:
     rules = [r.to_dict() for r in ev["rules"]]
     sal = next(r for r in ev["rules"] if r.rule == "salary")
@@ -237,6 +255,8 @@ def run(root: Path, db_path: Path, dry_run: bool = False, sources: list[str] | N
     if block.names:
         ctx["boards"] = {ats: [b for b in lst if not block.blocked(b.get("employer"), b.get("board"))]
                          for ats, lst in ctx["boards"].items()}
+    import time
+    run_started = time.monotonic()
     statuses: list[SourceStatus] = []
     raw: list[RawPosting] = []
     for name in (sources or list(ADAPTERS)):
@@ -275,133 +295,152 @@ def run(root: Path, db_path: Path, dry_run: bool = False, sources: list[str] | N
     new_boards: list[dict] = list(ctx.get("boards_added", []))
 
     web_outcome: dict[str, str] = {}   # web search link -> result (counted per search in the report)
+    # GitHub stops a search after 60 minutes and nothing is saved, so link checks stop after 40 minutes in all
+    # (JOBSEARCH_TIME_LIMIT_MINUTES); the remaining jobs are saved with "link not checked".
+    import os, time
+    limit = float(os.environ.get("JOBSEARCH_TIME_LIMIT_MINUTES") or 40) * 60
+    out_of_time = lambda: time.monotonic() - run_started > limit
+    store.listed_now = {(p.ats, (p.ats_board or "").lower(), str(p.ats_job_id)) for p, _ in matched if p.ats and p.ats_job_id}
     for p, m in matched:
-        web_url = p.source_url if p.source == "websearch" else None
-        try:
-            p = verifymod.resolve_employer_posting(client, p)
-        except Exception as e:  # noqa: BLE001
-            errors.append(f"resolve {p.source_url}: {e}")
-        if block.blocked(p.employer, p.ats_board):   # the employer's name was found only now
-            employers_skipped += 1
-            continue
-        if p.extra.get("new_board"):
-            new_boards.append(p.extra["new_board"])
-        if is_agency(p.ats_board):
-            p.authoritative = False
-            p.extra["intermediary"] = True
-        m2 = matcher.match(p.title, p.description_text) or m
-        if p.extra.get("closed"):
+        try:   # one job that cannot be processed (odd data on its page) is skipped, never the whole search
+            _clean_posting(p)
+            web_url = p.source_url if p.source == "websearch" else None
+            try:
+                if not out_of_time():
+                    p = verifymod.resolve_employer_posting(client, p)
+            except Exception as e:  # noqa: BLE001
+                errors.append(f"resolve {p.source_url}: {e}")
+            _clean_posting(p)   # the employer's page may give fields as lists
+            if block.blocked(p.employer, p.ats_board):   # the employer's name was found only now
+                employers_skipped += 1
+                continue
+            if p.extra.get("new_board"):
+                new_boards.append(p.extra["new_board"])
+            if is_agency(p.ats_board):
+                p.authoritative = False
+                p.extra["intermediary"] = True
+            m2 = matcher.match(p.title, p.description_text) or m
+            if p.extra.get("closed"):
+                ev = evaluate_posting(p, exp)
+                ver = Verification("closed", final_url=p.source_url, detail=p.extra.get("lead_note", "closed"), checked_at=now_iso())
+                rec = _record(p, m2, ev, ver, "Closed", [f"No longer open: {ver.detail}"])
+                jid, _ = store.upsert(rec, run_id)
+                store.mark_closed(jid, f"No longer open: {ver.detail}")
+                m_lookup = re.search(r"employer lookup for job (\d+)", str(p.extra.get("found_via") or ""))
+                if m_lookup:
+                    old_id = int(m_lookup.group(1))
+                    old = store.job(old_id)
+                    if old is not None and (old_id == jid or old["closed_at"] is None):
+                        store.mark_closed(old_id, "the employer's own posting is closed (found by employer lookup)")
+                counts["closed"] += 1
+                seen_ids.add(jid)
+                continue
+            thin = len(p.description_text.strip()) < 300
             ev = evaluate_posting(p, exp)
-            ver = Verification("closed", final_url=p.source_url, detail=p.extra.get("lead_note", "closed"), checked_at=now_iso())
-            rec = _record(p, m2, ev, ver, "Closed", [f"No longer open: {ver.detail}"])
-            jid, _ = store.upsert(rec, run_id)
-            store.mark_closed(jid, f"No longer open: {ver.detail}")
+            if thin:
+                # No usable posting text (e.g. job-board link not fetched): never reject on absent evidence.
+                for r in ev["rules"]:
+                    if r.outcome == "fail":
+                        r.outcome, r.reason = "unclear", "posting text unavailable; " + r.reason
+            if not ev["authoritative"]:
+                for r in ev["rules"]:
+                    if r.outcome == "fail":
+                        r.reason += " (per third-party listing; employer posting not confirmed)"
+            prelim = [r for r in ev["rules"] if r.outcome == "fail"]
+            others_pass = all(r.outcome == "pass" for r in ev["rules"] if r not in prelim)
+            ver = None
+            # Verify when nothing failed, or when exactly one rule failed and the rest passed
+            # (needed to tell whether the job is a one-criterion near miss).
+            if (not prelim or (len(prelim) == 1 and others_pass)) and out_of_time():
+                ver = Verification("unverified", detail="link not checked: the search ran out of time", checked_at=now_iso())
+            elif not prelim or (len(prelim) == 1 and others_pass):
+                try:
+                    ver = verifymod.verify(client, p, use_renderer=use_renderer)
+                except Exception as e:  # noqa: BLE001
+                    ver = Verification("error", detail=str(e), checked_at=now_iso())
+                    errors.append(f"verify {p.canonical_url or p.source_url}: {e}")
+                # If the verified page is the employer posting and the discovery copy was third-party,
+                # re-run filters on the employer's own text.
+                if ver.status == "verified" and not ev["authoritative"] and ver.apply_route != "third_party" and ver.page_text:
+                    ev = evaluate_posting(p, exp, text_override=ver.page_text, authoritative_override=True)
+            if ver is not None and ver.status == "closed":
+                status, reasons = "Closed", [f"No longer open: {ver.detail}"]
+            else:
+                status, reasons = decide(ev["rules"], ver, ev["authoritative"])
+            if web_url:
+                web_outcome[web_url] = status
+            rec = _record(p, m2, ev, ver, status, reasons)
+            if status == "Closed" and not p.authoritative:
+                existing = store.find_existing(rec)
+                if existing is not None and existing["authoritative"] and existing["closed_at"] is None:
+                    continue   # only a job site's old copy looks closed; the employer's own posting decides
+            jid, change = store.upsert(rec, run_id)
+            if store.job(jid)["closed_at"]:
+                seen_ids.add(jid)
+                continue  # replaced or closed by the employer's own posting
             m_lookup = re.search(r"employer lookup for job (\d+)", str(p.extra.get("found_via") or ""))
-            if m_lookup:
+            if m_lookup and p.authoritative and int(m_lookup.group(1)) != jid:
                 old_id = int(m_lookup.group(1))
                 old = store.job(old_id)
-                if old is not None and (old_id == jid or old["closed_at"] is None):
-                    store.mark_closed(old_id, "the employer's own posting is closed (found by employer lookup)")
-            counts["closed"] += 1
+                if old is not None and old["closed_at"] is None:
+                    store.mark_closed(old_id, f"replaced by the employer's own posting (job #{jid})")
+                    for n in store.db.execute("SELECT id FROM notifications WHERE job_id=? AND status IN ('pending','failed','held')", (old_id,)).fetchall():
+                        store.mark_notification(n["id"], "cancelled", error=f"replaced by employer posting job #{jid}")
+            if status == "Closed":
+                store.mark_closed(jid, reasons[0])
+                counts["closed"] += 1
+                for n in store.db.execute("SELECT id FROM notifications WHERE job_id=? AND status IN ('pending','failed')", (jid,)).fetchall():
+                    store.mark_notification(n["id"], "cancelled", error="job closed before delivery")
             seen_ids.add(jid)
-            continue
-        thin = len(p.description_text.strip()) < 300
-        ev = evaluate_posting(p, exp)
-        if thin:
-            # No usable posting text (e.g. job-board link not fetched): never reject on absent evidence.
-            for r in ev["rules"]:
-                if r.outcome == "fail":
-                    r.outcome, r.reason = "unclear", "posting text unavailable; " + r.reason
-        if not ev["authoritative"]:
-            for r in ev["rules"]:
-                if r.outcome == "fail":
-                    r.reason += " (per third-party listing; employer posting not confirmed)"
-        prelim = [r for r in ev["rules"] if r.outcome == "fail"]
-        others_pass = all(r.outcome == "pass" for r in ev["rules"] if r not in prelim)
-        ver = None
-        # Verify when nothing failed, or when exactly one rule failed and the rest passed
-        # (needed to tell whether the job is a one-criterion near miss).
-        if not prelim or (len(prelim) == 1 and others_pass):
-            try:
-                ver = verifymod.verify(client, p, use_renderer=use_renderer)
-            except Exception as e:  # noqa: BLE001
-                ver = Verification("error", detail=str(e), checked_at=now_iso())
-                errors.append(f"verify {p.canonical_url or p.source_url}: {e}")
-            # If the verified page is the employer posting and the discovery copy was third-party,
-            # re-run filters on the employer's own text.
-            if ver.status == "verified" and not ev["authoritative"] and ver.apply_route != "third_party" and ver.page_text:
-                ev = evaluate_posting(p, exp, text_override=ver.page_text, authoritative_override=True)
-        if ver is not None and ver.status == "closed":
-            status, reasons = "Closed", [f"No longer open: {ver.detail}"]
-        else:
-            status, reasons = decide(ev["rules"], ver, ev["authoritative"])
-        if web_url:
-            web_outcome[web_url] = status
-        rec = _record(p, m2, ev, ver, status, reasons)
-        jid, change = store.upsert(rec, run_id)
-        if store.job(jid)["closed_at"]:
-            seen_ids.add(jid)
-            continue  # replaced or closed by the employer's own posting
-        m_lookup = re.search(r"employer lookup for job (\d+)", str(p.extra.get("found_via") or ""))
-        if m_lookup and p.authoritative and int(m_lookup.group(1)) != jid:
-            old_id = int(m_lookup.group(1))
-            old = store.job(old_id)
-            if old is not None and old["closed_at"] is None:
-                store.mark_closed(old_id, f"replaced by the employer's own posting (job #{jid})")
-                for n in store.db.execute("SELECT id FROM notifications WHERE job_id=? AND status IN ('pending','failed','held')", (old_id,)).fetchall():
-                    store.mark_notification(n["id"], "cancelled", error=f"replaced by employer posting job #{jid}")
-        if status == "Closed":
-            store.mark_closed(jid, reasons[0])
-            counts["closed"] += 1
-            for n in store.db.execute("SELECT id FROM notifications WHERE job_id=? AND status IN ('pending','failed')", (jid,)).fetchall():
-                store.mark_notification(n["id"], "cancelled", error="job closed before delivery")
-        seen_ids.add(jid)
-        if change == "new":
-            counts["new_jobs"] += 1
-        key = {QUALIFIED: "qualified", NEEDS_VERIFICATION: "needs_verification", REJECTED: "rejected"}.get(status)
-        if key:
-            counts[key] += 1
+            if change == "new":
+                counts["new_jobs"] += 1
+            key = {QUALIFIED: "qualified", NEEDS_VERIFICATION: "needs_verification", REJECTED: "rejected"}.get(status)
+            if key:
+                counts[key] += 1
 
-        # ---- near misses: exactly one criterion failed or unresolved, all others passed
-        if status in (REJECTED, NEEDS_VERIFICATION):
-            issues = [plain_reason(r) for r in ev["rules"] if r.outcome != "pass"]
-            if ver is None or ver.status != "verified":
-                issues.append(verifymod.plain_link_reason(ver))
-            if len(issues) == 1:
+            # ---- near misses: exactly one criterion failed or unresolved, all others passed
+            if status in (REJECTED, NEEDS_VERIFICATION):
+                issues = [plain_reason(r) for r in ev["rules"] if r.outcome != "pass"]
+                if ver is None or ver.status != "verified":
+                    issues.append(verifymod.plain_link_reason(ver))
+                if len(issues) == 1:
+                    row = store.job(jid)
+                    link = (ver.final_url if ver and ver.final_url else None) or row["canonical_url"] or row["apply_url"] \
+                        or (json.loads(row["sources"] and row["source_urls"] or "[]") or [None])[0]
+                    payload = {"job_id": jid, "title": row["title"], "employer": row["employer"], "link": link,
+                               "status": status, "reasons": issues}
+                    if store.queue_notification(jid, "near_miss", payload, run_id):
+                        counts["near_misses_queued"] = counts.get("near_misses_queued", 0) + 1
+
+            # ---- newness / notifications
+            if status == QUALIFIED:
+                # an unsent near-miss notice is superseded by the qualified alert
+                store.db.execute("UPDATE notifications SET status='cancelled', last_error='superseded: job now qualifies' "
+                                 "WHERE job_id=? AND kind='near_miss' AND status IN ('pending','failed')", (jid,))
                 row = store.job(jid)
-                link = (ver.final_url if ver and ver.final_url else None) or row["canonical_url"] or row["apply_url"] \
-                    or (json.loads(row["sources"] and row["source_urls"] or "[]") or [None])[0]
-                payload = {"job_id": jid, "title": row["title"], "employer": row["employer"], "link": link,
-                           "status": status, "reasons": issues}
-                if store.queue_notification(jid, "near_miss", payload, run_id):
-                    counts["near_misses_queued"] = counts.get("near_misses_queued", 0) + 1
-
-        # ---- newness / notifications
-        if status == QUALIFIED:
-            # an unsent near-miss notice is superseded by the qualified alert
-            store.db.execute("UPDATE notifications SET status='cancelled', last_error='superseded: job now qualifies' "
-                             "WHERE job_id=? AND kind='near_miss' AND status IN ('pending','failed')", (jid,))
-            row = store.job(jid)
-            if row["first_qualified"] is None:
-                store.db.execute("UPDATE jobs SET first_qualified=? WHERE id=?", (now_iso(), jid))
-            payload = build_payload(store.job(jid))
-            prior = store.db.execute("SELECT id, status FROM notifications WHERE job_id=? AND kind != 'near_miss'", (jid,)).fetchall()
-            if prior:
-                # never notify twice; a held (failed pre-send check) alert is re-queued once it verifies again
-                for n in prior:
-                    if n["status"] == "held":
-                        store.db.execute("UPDATE notifications SET status='pending', payload=? WHERE id=?", (json.dumps(payload), n["id"]))
+                if row["first_qualified"] is None:
+                    store.db.execute("UPDATE jobs SET first_qualified=? WHERE id=?", (now_iso(), jid))
+                payload = build_payload(store.job(jid))
+                prior = store.db.execute("SELECT id, status FROM notifications WHERE job_id=? AND kind != 'near_miss'", (jid,)).fetchall()
+                if prior:
+                    # never notify twice; a held (failed pre-send check) alert is re-queued once it verifies again
+                    for n in prior:
+                        if n["status"] == "held":
+                            store.db.execute("UPDATE notifications SET status='pending', payload=? WHERE id=?", (json.dumps(payload), n["id"]))
+                            counts["notifications_queued"] += 1
+                    continue
+                if not was_baseline_done:  # first successful run = silent baseline
+                    store.queue_notification(jid, "baseline", payload, run_id, status="suppressed_baseline")
+                    store.db.execute("UPDATE jobs SET baseline=1 WHERE id=?", (jid,))
+                elif store.repost_chain_notified(jid):
+                    store.queue_notification(jid, "repost", payload, run_id, status="suppressed_baseline")
+                else:
+                    kind = "new" if change == "new" else "newly_verified"
+                    if store.queue_notification(jid, kind, payload, run_id):
                         counts["notifications_queued"] += 1
-                continue
-            if not was_baseline_done:  # first successful run = silent baseline
-                store.queue_notification(jid, "baseline", payload, run_id, status="suppressed_baseline")
-                store.db.execute("UPDATE jobs SET baseline=1 WHERE id=?", (jid,))
-            elif store.repost_chain_notified(jid):
-                store.queue_notification(jid, "repost", payload, run_id, status="suppressed_baseline")
-            else:
-                kind = "new" if change == "new" else "newly_verified"
-                if store.queue_notification(jid, kind, payload, run_id):
-                    counts["notifications_queued"] += 1
+        except Exception as e:  # noqa: BLE001
+            errors.append(f"job {getattr(p, 'source_url', '')}: {type(e).__name__}: {e}")
+            log.warning("skipped a job that could not be processed: %s", e)
 
     # previously-active ATS jobs not seen this run: re-check via official API
     for row in store.jobs("closed_at IS NULL AND ats IS NOT NULL AND status IN ('Qualified','Needs Verification')"):

@@ -95,7 +95,10 @@ class HimalayasAdapter(Adapter):
         status.limit = f"up to {search_pages * 20:,} jobs for each search word, plus its {browse_pages * 20:,} newest jobs"
         for q in search_words(self.ctx):
             for page in range(1, search_pages + 1):
-                r = self.client.get("https://himalayas.app/jobs/api/search?" + urllib.parse.urlencode({"q": q, "country": "US", "page": page}))
+                r = self.get_page("https://himalayas.app/jobs/api/search?" + urllib.parse.urlencode({"q": q, "country": "US", "page": page}),
+                                  status, bool(out))
+                if r is None:
+                    return out
                 if r.status >= 400:
                     status.errors.append(f"query {q!r} page {page}: HTTP {r.status}")
                     break
@@ -105,7 +108,10 @@ class HimalayasAdapter(Adapter):
                     break
         cursor = None
         for _ in range(browse_pages):
-            r = self.client.get("https://himalayas.app/jobs/api?" + urllib.parse.urlencode({"limit": 20, **({"cursor": cursor} if cursor else {})}))
+            r = self.get_page("https://himalayas.app/jobs/api?" + urllib.parse.urlencode({"limit": 20, **({"cursor": cursor} if cursor else {})}),
+                              status, bool(out))
+            if r is None:
+                break
             if r.status >= 400:
                 status.errors.append(f"newest jobs feed: HTTP {r.status}")
                 break
@@ -137,7 +143,9 @@ class TheMuseAdapter(Adapter):
         status.limit = f"its {pages * 20:,} newest remote jobs, all fields"
         for page in range(1, pages + 1):
             params = [("page", page)] + ([("location", "Flexible / Remote")] if remote else [])
-            r = self.client.get("https://www.themuse.com/api/public/jobs?" + urllib.parse.urlencode(params))
+            r = self.get_page("https://www.themuse.com/api/public/jobs?" + urllib.parse.urlencode(params), status, bool(out))
+            if r is None:
+                break
             if r.status >= 400:
                 status.errors.append(f"page {page}: HTTP {r.status}")
                 break
@@ -172,7 +180,9 @@ class JobicyAdapter(Adapter):
         status.limit = f"all of its US remote jobs (up to {pages * 100:,})"
         for _ in range(pages):
             params = {"count": 100, "geo": "usa", **({"cursor": cursor} if cursor else {})}
-            r = self.client.get("https://jobicy.com/api/v2/remote-jobs?" + urllib.parse.urlencode(params))
+            r = self.get_page("https://jobicy.com/api/v2/remote-jobs?" + urllib.parse.urlencode(params), status, bool(out))
+            if r is None:
+                break
             if r.status >= 400:
                 if not out:
                     raise RuntimeError(f"HTTP {r.status}")

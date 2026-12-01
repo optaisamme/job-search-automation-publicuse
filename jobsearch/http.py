@@ -33,9 +33,11 @@ MAX_BODY_BYTES = 10_000_000
 
 
 def _bad_ip(ip: ipaddress._BaseAddress) -> bool:
-    return (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved
-            or ip.is_unspecified or getattr(ip, "is_site_local", False)
-            or (isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None and _bad_ip(ip.ipv4_mapped)))
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        return _bad_ip(ip.ipv4_mapped)
+    # not ip.is_global also covers shared address space such as 100.64.0.0/10 (cloud metadata, Tailscale)
+    return (not ip.is_global or ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved
+            or ip.is_unspecified or getattr(ip, "is_site_local", False))
 
 
 def check_url(url: str, resolve=socket.getaddrinfo) -> None:
@@ -162,7 +164,9 @@ class HttpClient:
                     body = r.read(MAX_BODY_BYTES).decode(r.headers.get_content_charset() or "utf-8", "replace")
                     resp = Response(url, r.geturl(), r.status, dict(r.headers), body, rec.chain)
                     low = body[:20000].lower()
-                    if any(m in low for m in CAPTCHA_MARKERS) and len(body) < 20000:
+                    # only web pages can be a CAPTCHA page; a job site's data (JSON) may mention "CAPTCHA" in a job ad
+                    is_page = "html" in (r.headers.get_content_type() or "") or low.lstrip().startswith("<")
+                    if is_page and any(m in low for m in CAPTCHA_MARKERS) and len(body) < 20000:
                         st["blocked"] += 1
                         raise AccessBlocked(f"challenge/CAPTCHA page at {url}")
                     return resp
@@ -178,6 +182,9 @@ class HttpClient:
                 if e.code in (429, 500, 502, 503, 504) and attempt <= retries:
                     ra = e.headers.get("Retry-After") if e.headers else None
                     delay = float(ra) if ra and ra.isdigit() else min(60, 2 ** attempt) + random.random()
+                    if delay > 60:   # a site asking to wait longer is given up on for this search (never hours)
+                        st["errors"] += 1
+                        return Response(url, url, e.code, dict(e.headers or {}), body, rec.chain)
                     log.warning("retry %s after HTTP %s in %.1fs", url, e.code, delay)
                     self.sleep(delay)
                     continue

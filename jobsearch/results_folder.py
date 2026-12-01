@@ -43,7 +43,10 @@ def report_name(run_id: int, finished_at: str) -> str:
 
 def _current_sections(db) -> list[str]:
     from .lookup import needs_employer_posting
-    qualified = db.execute("SELECT * FROM jobs WHERE status='Qualified' AND closed_at IS NULL ORDER BY first_seen DESC").fetchall()
+    from .report import seen_recently_sql
+    recent = seen_recently_sql(db)   # not found in the last 3 searches: most likely taken down, not listed
+    qualified = db.execute("SELECT * FROM jobs WHERE status='Qualified' AND closed_at IS NULL" + recent +
+                           " ORDER BY first_seen DESC").fetchall()
     from .report import near_misses
     near = near_misses(db)
     look = needs_employer_posting(db)
@@ -97,8 +100,8 @@ def _current_sections(db) -> list[str]:
     else:
         L.append("None right now.")
     shown = {r["id"] for r in near} | {x["job_id"] for x in look}
-    check = [r for r in db.execute("SELECT * FROM jobs WHERE status='Needs Verification' AND closed_at IS NULL "
-                                   "ORDER BY first_seen DESC").fetchall() if r["id"] not in shown]
+    check = [r for r in db.execute("SELECT * FROM jobs WHERE status='Needs Verification' AND closed_at IS NULL" + recent +
+                                   " ORDER BY first_seen DESC").fetchall() if r["id"] not in shown]
     L += ["", f"## Jobs that need checking ({len(check)})", "",
           "These jobs failed none of your rules, but the posting does not say enough to be sure "
           "(for example, no salary listed). Open the posting and check the items listed.", ""]

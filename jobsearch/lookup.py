@@ -9,9 +9,11 @@ from .agencies import is_agency
 
 
 def needs_employer_posting(db) -> list[dict]:
+    from .report import seen_recently_sql
     rows = db.execute(
         "SELECT id, employer, title, canonical_url, source_urls, reasons, verification, first_seen FROM jobs "
-        "WHERE closed_at IS NULL AND status = 'Needs Verification' ORDER BY first_seen DESC, id").fetchall()
+        "WHERE closed_at IS NULL AND status = 'Needs Verification'" + seen_recently_sql(db) +
+        " ORDER BY first_seen DESC, id").fetchall()
     out = []
     for r in rows:
         reasons = " ".join(json.loads(r["reasons"] or "[]"))

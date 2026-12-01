@@ -17,6 +17,8 @@ JOB_BOARD_HOSTS = (
     "builtinchicago.org", "builtinboston.com", "builtinla.com", "builtinnyc.com", "virtualvocations.com",
     "impactpool.org", "edtech.com", "career.io", "themomproject.com", "remotejobs.org", "jobs.philanthropy.com",
     "remoterocketship.com", "dailyremote.com", "cutshort.io",
+    # job sites this tool reads: their pages are a job site's copy, never the employer's own posting
+    "jobicy.com", "news.ycombinator.com", "hiring.cafe", "jobspresso.co", "remote.co", "theladders.com",
 )
 ATS_HOSTS = (
     "greenhouse.io", "lever.co", "ashbyhq.com", "smartrecruiters.com", "myworkdayjobs.com", "workday.com",
@@ -86,6 +88,17 @@ class Adapter:
 
     def missing_credentials(self) -> list[str]:
         return [k for k in self.env_keys if not os.environ.get(k)]
+
+    def get_page(self, url: str, status: SourceStatus, have_some: bool):
+        """One page of a site's job list. If the site refuses a later page, the pages already read are kept
+        (returns None: stop reading this site); a refusal of the first page still marks the site as blocked."""
+        try:
+            return self.client.get(url)
+        except AccessBlocked as e:
+            if not have_some:
+                raise
+            status.errors.append(f"stopped after the site refused a page: {e}")
+            return None
 
     def run(self, status: SourceStatus) -> list[RawPosting]:
         miss = self.missing_credentials()

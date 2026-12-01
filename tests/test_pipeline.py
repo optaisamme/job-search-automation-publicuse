@@ -1205,3 +1205,140 @@ def test_smartrecruiters_reads_every_page_and_counts_every_job():
     ad = AtsWatchlistAdapter(c, {"boards": {"smartrecruiters": [{"board": "acme", "employer": "Acme"}]}, "title_matcher": m})
     got = ad.search(SourceStatus("ats_watchlist"))
     assert [p.title for p in got] == ["Program Manager"] and ad.total_read == 150
+
+
+def test_a_job_page_with_odd_data_never_stops_the_search(root):
+    """Review 2026-12-01: a job page giving its title as a list crashed the whole search and nothing was saved."""
+    import urllib.parse
+    c = FakeClient()
+    link = "https://careers.example.org/jobs/9"
+    feed = {"jobs": [{"guid": "https://himalayas.app/companies/ex/jobs/9", "companyName": "Example Org",
+                      "title": "Salesforce Administrator", "description": GOOD_DESC, "applicationLink": link}]}
+    for q in ("Salesforce Administrator", "Salesforce Business Systems Analyst"):
+        c.set("https://himalayas.app/jobs/api/search?" + urllib.parse.urlencode({"q": q, "country": "US", "page": 1}), feed)
+    c.set(link, '<html><script type="application/ld+json">{"@type":"JobPosting","title":["Salesforce Administrator"],'
+                '"hiringOrganization":{"name":["Example Org"]},"datePosted":["2026-11-01"]}</script></html>')
+    run(root, c, sources=("himalayas",))
+    st = Store(root / "data/jobs.sqlite")
+    assert st.db.execute("SELECT COUNT(*) FROM runs WHERE finished_at IS NOT NULL").fetchone()[0] == 1
+    assert [r["title"] for r in st.jobs("1=1")] == ["Salesforce Administrator"]
+
+
+def test_different_jobs_are_never_merged_or_hidden_as_reposts(root):
+    """Review 2026-12-01: links differing only after "?" (Taleo "?job=111" / "?job=222") were one job, and a second
+    open job with the same title was hidden as a "repost"."""
+    from jobsearch.store import norm_url
+    assert norm_url("https://acme.taleo.net/x/jobdetail.ftl?job=111") != norm_url("https://acme.taleo.net/x/jobdetail.ftl?job=222")
+    assert norm_url("https://x.org/jobs/1?utm_source=api&gh_src=abc") == norm_url("https://X.org/jobs/1/")
+    c = FakeClient()
+    setup_board(c, [gh_job(1, "Salesforce Administrator")])
+    run(root, c)   # first search
+    setup_board(c, [gh_job(1, "Salesforce Administrator"), gh_job(2, "Salesforce Administrator", req="R-2")])
+    run(root, c)
+    st = Store(root / "data/jobs.sqlite")
+    two = st.jobs("ats_job_id='2'")[0]
+    assert two["repost_of"] is None
+    kinds = [(n["kind"], n["status"]) for n in st.db.execute("SELECT * FROM notifications WHERE job_id=?", (two["id"],))]
+    assert kinds == [("new", "pending")], kinds
+
+
+def test_a_job_site_job_missing_from_three_searches_is_no_longer_listed(root):
+    """Review 2026-12-01: jobs from job sites are not re-checked one by one, so a job taken down stayed on the
+    results page as a match forever."""
+    import urllib.parse
+    from jobsearch import results_folder
+    c = FakeClient()
+    link = "https://careers.example.org/jobs/9"
+    feed = {"jobs": [{"guid": "https://himalayas.app/companies/ex/jobs/9", "companyName": "Example Org",
+                      "title": "Salesforce Administrator", "description": GOOD_DESC, "applicationLink": link}]}
+    urls = ["https://himalayas.app/jobs/api/search?" + urllib.parse.urlencode({"q": q, "country": "US", "page": 1})
+            for q in ("Salesforce Administrator", "Salesforce Business Systems Analyst")]
+    for u in urls:
+        c.set(u, feed)
+    c.set(link, job_page("Salesforce Administrator", "Example Org"))
+    run(root, c, sources=("himalayas",))
+    assert "Example Org" in results_folder.write(root)["text"]   # listed (as a job that needs checking)
+    for u in urls:
+        c.set(u, {"jobs": [{"guid": "https://himalayas.app/companies/ex/jobs/10", "companyName": "Other Org",
+                            "title": "Office Manager", "description": GOOD_DESC}]})
+    for _ in range(3):
+        run(root, c, sources=("himalayas",))
+    page = results_folder.write(root)["text"]
+    assert "Example Org" not in page and len(jobs(root)) == 1   # not listed any more, and nothing deleted
+
+
+def test_a_long_retry_after_is_not_waited_for_and_data_mentioning_captcha_is_not_blocked(monkeypatch):
+    """Review 2026-12-01: "Retry-After: 86400" made a search sleep for days; a JSON job ad mentioning
+    "CAPTCHA" or "access denied" was treated as a blocked site."""
+    import io, urllib.error, urllib.request
+    from email.message import Message
+    from jobsearch.http import HttpClient
+    slept = []
+    c = HttpClient("test", min_interval=0, sleep=slept.append, check=lambda u: None, respect_robots=False)
+
+    def busy(self, req, timeout=None):
+        h = Message(); h["Retry-After"] = "86400"
+        raise urllib.error.HTTPError(req.full_url, 429, "Too Many Requests", h, io.BytesIO(b""))
+    monkeypatch.setattr(urllib.request.OpenerDirector, "open", busy)
+    assert c.get("https://api.example.org/jobs").status == 429 and not slept
+
+    class Resp(io.BytesIO):
+        status = 200
+        def __init__(self, body, ctype):
+            super().__init__(body); h = Message(); h["Content-Type"] = ctype; self.headers = h
+        def geturl(self): return "https://api.example.org/jobs"
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+    monkeypatch.setattr(urllib.request.OpenerDirector, "open",
+                        lambda self, req, timeout=None: Resp(b'{"jobs": [{"description": "Fight fraud: CAPTCHA, access denied pages"}]}',
+                                                             "application/json"))
+    assert c.get("https://api.example.org/jobs").status == 200
+
+
+def test_link_checks_stop_when_the_search_runs_out_of_time(root, monkeypatch):
+    monkeypatch.setenv("JOBSEARCH_TIME_LIMIT_MINUTES", "0")
+    c = FakeClient()
+    setup_board(c, [gh_job(1, "Salesforce Administrator")])
+    run(root, c)
+    j = jobs(root)[0]
+    assert "ran out of time" in json.loads(j["verification"])["detail"] and j["status"] != "Qualified"
+
+
+def test_a_site_that_refuses_a_later_page_keeps_the_jobs_already_read():
+    """Review 2026-12-01: page 1 gave 20 jobs, page 2 was refused (403), and all 20 were lost."""
+    from jobsearch.adapters.aggregators import TheMuseAdapter
+    from jobsearch.adapters.base import SourceStatus
+    from jobsearch.http import AccessBlocked
+
+    class Client(FakeClient):
+        def get(self, url, headers=None, html=False):
+            if "page=2" in url:
+                raise AccessBlocked("HTTP 403 at " + url)
+            return super().get(url, headers, html)
+    c = Client()
+    page1 = {"page_count": 5, "results": [{"id": i, "name": f"Job {i}", "company": {"name": "Acme"}, "locations": [],
+                                            "refs": {"landing_page": f"https://www.themuse.com/jobs/{i}"}} for i in range(20)]}
+    c.set("https://www.themuse.com/api/public/jobs?page=1&location=Flexible+%2F+Remote", page1)
+    st = SourceStatus("themuse")
+    got = TheMuseAdapter(c, {"search_size": {"newest_jobs_per_site": 100}}).run(st)
+    assert len(got) == 20 and st.state == "ok" and "refused" in st.errors[0]
+
+
+def test_a_job_sites_closed_copy_never_closes_the_employers_open_job(root):
+    """Review 2026-12-01: a job site's old "expired" page closed the employer's open job and cancelled its alert."""
+    c = FakeClient()
+    setup_board(c, [gh_job(1, "Salesforce Administrator")])
+    run(root, c)                                     # baseline
+    setup_board(c, [gh_job(1, "Salesforce Administrator"), gh_job(2, "Salesforce Business Systems Analyst")])
+    tp = "https://remoteok.com/remote-jobs/77"
+    c.set("https://remoteok.com/api", [{"legal": "x"}, {"id": 77, "url": tp, "apply_url": tp,
+          "position": "Salesforce Business Systems Analyst", "company": "Acme Nonprofit", "location": "USA",
+          "description": GOOD_DESC}])
+    c.set(tp, job_page("Salesforce Business Systems Analyst", "Acme Nonprofit", closed=True))
+    run(root, c, sources=("ats_watchlist", "remoteok"))
+    j2 = [j for j in jobs(root) if j["ats_job_id"] == "2"][0]
+    # next search: remoteok no longer lists it; employer job still open
+    c.set("https://remoteok.com/api", [{"legal": "x"}])
+    run(root, c, sources=("ats_watchlist", "remoteok"))
+    j2 = [j for j in jobs(root) if j["ats_job_id"] == "2"][0]
+    assert [n for n in notifs(root) if n["job_id"] == j2["id"] and n["status"] == "pending"]

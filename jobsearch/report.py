@@ -214,9 +214,16 @@ def unchecked_note(row) -> str:
     return f" (other rules could not be checked: {', '.join(unchecked)})" if unchecked else ""
 
 
+def seen_recently_sql(db) -> str:
+    """SQL condition: the job was found in one of the last 3 successful searches. Jobs from job sites are not
+    re-checked one by one, so one missing from 3 searches in a row has most likely been taken down."""
+    r = db.execute("SELECT id FROM runs WHERE success=1 ORDER BY id DESC LIMIT 1 OFFSET 2").fetchone()
+    return f" AND (last_run_id IS NULL OR last_run_id >= {int(r[0])})" if r else ""
+
+
 def near_misses(db) -> list:
     """Open jobs where exactly one rule failed (other rules passed or could not be checked), newest first."""
-    rows = db.execute("SELECT * FROM jobs WHERE status='Rejected' AND closed_at IS NULL "
+    rows = db.execute("SELECT * FROM jobs WHERE status='Rejected' AND closed_at IS NULL" + seen_recently_sql(db) + " "
                       "ORDER BY first_seen DESC, id DESC").fetchall()
     return [r for r in rows if _one_rule_failed(r)]
 

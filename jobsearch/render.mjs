@@ -15,7 +15,15 @@ export function privateAddress(ip) {
       (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127) || a >= 224;
   }
   const v = ip.toLowerCase();
-  if (v.startsWith('::ffff:')) return privateAddress(v.slice(7));
+  if (v.startsWith('::ffff:')) {
+    const rest = v.slice(7);
+    const hex = rest.match(/^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);   // Node writes ::ffff:127.0.0.1 as ::ffff:7f00:1
+    if (hex) {
+      const a = parseInt(hex[1], 16), b = parseInt(hex[2], 16);
+      return privateAddress([a >> 8, a & 255, b >> 8, b & 255].join('.'));
+    }
+    return privateAddress(rest);
+  }
   return v === '::' || v === '::1' || v.startsWith('fc') || v.startsWith('fd') || v.startsWith('fe8') ||
     v.startsWith('fe9') || v.startsWith('fea') || v.startsWith('feb') || v.startsWith('ff');
 }
@@ -36,7 +44,8 @@ export async function allowed(rawUrl) {
 if (process.argv[2] === '--self-test') {
   const cases = [['http://127.0.0.1/', false], ['http://169.254.169.254/latest/', false], ['http://10.1.2.3/', false],
     ['http://[::1]/', false], ['file:///etc/passwd', false], ['http://localhost:8080/', false],
-    ['https://93.184.216.34/', true], ['data:text/plain,hi', true]];
+    ['https://93.184.216.34/', true], ['data:text/plain,hi', true],
+    ['http://[::ffff:127.0.0.1]/', false], ['http://[::ffff:169.254.169.254]/', false], ['http://100.100.100.200/', false]];
   const results = [];
   for (const [u, want] of cases) results.push([u, (await allowed(u)) === want]);
   console.log(JSON.stringify(results)); process.exit(0);
@@ -50,6 +59,11 @@ const browser = await chromium.launch(process.env.PW_EXECUTABLE ? { executablePa
 try {
   const page = await browser.newPage({ userAgent: process.env.JOBSEARCH_UA || undefined });
   await page.route('**/*', async route => (await allowed(route.request().url())) ? route.continue() : route.abort());
+  // a redirect is followed by the browser without passing through page.route, so every request (redirects
+  // included) is checked here too; if any went to a private address, the page is not used
+  const checks = [];
+  let unsafe = null;
+  page.on('request', req => checks.push(allowed(req.url()).then(ok => { if (!ok) unsafe = req.url(); })));
   const resp = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 });
   try { await page.waitForLoadState('networkidle', { timeout: 15000 }); } catch (e) {}
   const out = await page.evaluate(() => {
@@ -63,7 +77,12 @@ try {
   });
   out.final_url = page.url();
   out.status = resp ? resp.status() : null;
-  console.log(JSON.stringify(out));
+  await Promise.all(checks);
+  if (unsafe || !(await allowed(out.final_url))) {
+    console.log(JSON.stringify({ error: 'the page sent the browser to a private address; not used' }));
+  } else {
+    console.log(JSON.stringify(out));
+  }
 } catch (e) {
   console.log(JSON.stringify({ error: String(e).slice(0, 300) }));
 } finally {

@@ -61,12 +61,19 @@ def norm_employer(e: str) -> str:
     return re.sub(r"[^a-z0-9]+", "", e)
 
 
+# link settings that only say where a visitor came from; every other part of a link can name a different job
+# ("jobdetail.ftl?job=111" and "?job=222" are two jobs)
+TRACKING = re.compile(r"^(utm_\w+|gclid|fbclid|msclkid|mc_cid|mc_eid|ref|referrer|source|src|gh_src|lever-source|"
+                      r"lever-origin|trk|trackingid|_hs\w+)$", re.I)
+
+
 def norm_url(u: str | None) -> str | None:
     if not u:
         return None
-    u = u.strip()
-    u = re.sub(r"[?#].*$", "", u) if not re.search(r"[?&](gh_jid|token|jobId|id)=", u) else re.sub(r"&?utm_[^&]+", "", u)
-    return u.rstrip("/").lower()
+    from urllib.parse import urlsplit, urlunsplit, parse_qsl, urlencode
+    sp = urlsplit(u.strip())
+    query = sorted((k, v) for k, v in parse_qsl(sp.query, keep_blank_values=True) if not TRACKING.match(k))
+    return urlunsplit((sp.scheme, sp.netloc, sp.path.rstrip("/"), urlencode(query), "")).lower()
 
 
 def norm_key(employer: str, title: str, location: str = "") -> str:
@@ -78,6 +85,7 @@ def norm_key(employer: str, title: str, location: str = "") -> str:
 class Store:
     def __init__(self, path: str | Path):
         self.path = str(path)
+        self.listed_now: set = set()   # (ats, board, job id) listed on careers pages in this search (set by the pipeline)
         Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(self.path)
         self.db.row_factory = sqlite3.Row
@@ -128,9 +136,13 @@ class Store:
         return None
 
     def find_repost_candidate(self, rec: dict) -> sqlite3.Row | None:
-        """Same employer + normalized title, different ATS id/requisition (possibly reposted)."""
+        """Same employer + normalized title, different ATS id/requisition (possibly reposted). A job still listed on
+        its careers page in this search is not reposted: a second opening with the same title is a new job."""
         rows = self.db.execute("SELECT * FROM jobs WHERE norm_key=?", (rec["norm_key"],)).fetchall()
         for r in rows:
+            if r["closed_at"] is None and r["ats_job_id"] and \
+                    (r["ats"], (r["ats_board"] or "").lower(), str(r["ats_job_id"])) in self.listed_now:
+                continue
             if (r["ats_job_id"] and r["ats_job_id"] != rec.get("ats_job_id")) or (r["requisition_id"] and r["requisition_id"] != rec.get("requisition_id")):
                 return r
             if r["content_hash"] and r["content_hash"] == rec.get("content_hash"):
