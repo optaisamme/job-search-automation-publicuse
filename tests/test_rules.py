@@ -680,3 +680,135 @@ def test_jobs_asking_for_more_years_are_flagged_in_the_fit_column():
                    {"skills": [], "tenure": {"years_of_experience": 1}})
     cell = _fit_cell({"fit": __import__("json").dumps(f)})
     assert "asks 8+ years (you: 1)" in cell and "skills match" not in cell   # no skills listed: no "0 skills match"
+
+
+# Review 2026-12-01: location sentences that were read wrongly (all 18 were wrong before the fix).
+# Not covered: "Tel Aviv, IL" cannot be told from "Chicago, IL" without a list of cities.
+LOC_CASES = [('Virginia', 'VA', 'Remote - US', 'We are unable to hire in West Virginia. Remote within the United States.', 'pass'),
+    ('Indiana', 'IN', 'Remote - US', 'Except for quarterly trips to our headquarters located in Indianapolis, Indiana, this role is fully remote within the US.', 'pass'),
+    ('Indiana', 'IN', 'Remote - US', 'Requirements:\n- Unable to hire in California or New York\n- Preference for candidates in Indiana or Ohio\nRemote within the United States.', 'pass'),
+    ('Indiana', 'IN', 'Remote - US', 'WE ARE UNABLE TO HIRE IN CALIFORNIA. Remote within the United States.', 'pass'),
+    ('Oregon', 'OR', 'Remote - US', 'We cannot employ residents of WA OR CA. Remote within the United States.', 'pass'),
+    ('Ohio', 'OH', 'Virtual', 'This is a virtual position open to candidates anywhere in the United States.', 'pass'),
+    ('Ohio', 'OH', 'Telework', 'Eligible for full-time telework anywhere in the United States.', 'pass'),
+    ('Ohio', 'OH', 'Home Based - US', 'Home based role, anywhere in the United States.', 'pass'),
+    ('New Mexico', 'NM', 'Remote - US', 'We can hire in AZ, CO, TX and UT.', 'fail'),
+    ('New Mexico', 'NM', 'Remote - US', 'Applicants must currently reside in AZ, CO, TX or UT.', 'fail'),
+    ('New Mexico', 'NM', 'Remote - US', 'Remote. Must reside in AZ, CO, or TX\n- Coordinate programs across our New Mexico sites', 'fail'),
+    ('New Mexico', 'NM', 'Remote - US', 'This role is not available in New Mexico. Remote within the United States.', 'fail'),
+    ('New Mexico', 'NM', 'Remote - US', 'Remote within the United States. Not eligible: New Mexico, Alaska, Hawaii.', 'fail'),
+    ('New Mexico', 'NM', 'Remote (US) - excludes NM', 'Remote role.', 'fail'),
+    ('California', 'CA', 'Toronto, ON, CA', 'Remote role.', 'notpass'),
+    ('Ohio', 'OH', 'Remote - Latin America', 'Remote role across Latin America.', 'notpass'),
+    ('Hawaii', 'HI', 'Remote - Continental US', 'Remote anywhere in the continental US.', 'notpass')]
+
+
+@pytest.mark.parametrize("home,abbr,label,text,want", LOC_CASES)
+def test_location_review_cases(home, abbr, label, text, want):
+    from jobsearch import criteria
+    criteria.configure({"home_state": home, "home_state_abbr": abbr, "remote_only": True}, base=criteria.NEUTRAL)
+    try:
+        got = location.evaluate(label, None, text, "u", True).outcome
+        assert got == want if want != "notpass" else got != "pass"
+    finally:
+        criteria.configure(None)
+
+
+# Review 2026-12-01: salary wording that was read wrongly (10 of 11 were wrong before the fix).
+SAL_CASES = [(0, 90000, 0, 'Ohio', 'OH', 'Salary range: $50,000.00 - $60,000.00 per year.', 'fail'),
+    (80000, 0, 0, 'Ohio', 'OH', 'Salary: $85,000.00 to $95,000.00 annually.', 'pass'),
+    (0, 90000, 100000, 'Ohio', 'OH', 'Salary range: $85,000.00 - $95,000.00 per year.', 'fail'),
+    (0, 90000, 100000, 'Ohio', 'OH', 'Salary: $95,000 - $105,000 + bonus.', 'pass'),
+    (100000, 0, 0, 'Ohio', 'OH', 'Base salary $90,000; OTE $150,000.', 'fail'),
+    (0, 80000, 0, 'Ohio', 'OH', 'Pay: $40-$48 per hour, or $83,200-$99,840 annually.', 'pass'),
+    (0, 90000, 0, 'Ohio', 'OH', 'Salary range: 80,000 - 95,000 USD per year.', 'fail'),
+    (0, 90000, 0, 'Ohio', 'OH', 'Salary: 105k - 125k per year.', 'pass'),
+    (0, 120000, 0, 'Indiana', 'IN', 'The base salary for this role in California is $130,000 - $150,000.\nColorado: $85,000 - $95,000', 'notpass'),
+    (0, 120000, 0, 'Oregon', 'OR', 'New York or San Francisco: $130,000 - $150,000\nAll other US locations: $85,000 - $95,000', 'fail'),
+    (0, 90000, 0, 'Ohio', 'OH', 'Salary range: CAD $95,000 - $110,000 per year.', 'notpass')]
+
+
+@pytest.mark.parametrize("single,start,end,home,abbr,text,want", SAL_CASES)
+def test_salary_review_cases(single, start, end, home, abbr, text, want):
+    from jobsearch import criteria
+    criteria.configure({"single_min": single, "range_lower_min": start, "range_upper_gt": end,
+                        "home_state": home, "home_state_abbr": abbr}, base=criteria.NEUTRAL)
+    try:
+        got = salary.evaluate([], text, "u", True).outcome
+        assert got == want if want != "notpass" else got != "pass"
+    finally:
+        criteria.configure(None)
+
+
+def test_salary_currency_from_careers_pages():
+    from jobsearch import criteria
+    criteria.configure({"single_min": 0, "range_lower_min": 90000, "range_upper_gt": 0}, base=criteria.NEUTRAL)
+    try:
+        band = lambda cur: [{"min": 95000, "max": 110000, "interval": "year", "currency": cur, "label": ""}]
+        assert salary.evaluate(band("USD"), "", "u", True).outcome == PASS
+        assert salary.evaluate(band("CAD"), "", "u", True).outcome == UNCLEAR
+    finally:
+        criteria.configure(None)
+
+
+@pytest.mark.parametrize("sentence,allowed,want", [
+    ("Required: Bachelor's degree or relevant certification.", [], "pass"),
+    ("Associate degree or certificate in accounting required.", [], "pass"),
+    ("Food Handlers certificate required.", ["Food Handler"], "pass"),
+])
+def test_certification_review_cases(sentence, allowed, want):
+    from jobsearch import criteria
+    criteria.configure({"cert_filter_on": True, "allowed_prehire_certs": allowed}, base=criteria.NEUTRAL)
+    try:
+        assert certs.evaluate(segment(sentence), "u", True, []).outcome == want
+    finally:
+        criteria.configure(None)
+
+
+@pytest.mark.parametrize("sentence,want", [
+    ("No degree required, but you must have 3+ years of Salesforce experience.", "fail"),
+    ("Must have 3+ years of Salesforce experience (nice to have: Tableau).", "fail"),
+    ("Salesforce experience isn't required.", "pass"),
+    ("Salesforce experience is not mandatory.", "pass"),
+    ("Must be able to work weekends.", "fail"),
+    ("CPAs required.", "fail"),
+    ("Must be available for on-call shifts.", "fail"),
+    ("Must have a valid driver’s license.", "fail"),
+])
+def test_rule_word_review_cases(sentence, want):
+    from jobsearch import criteria
+    from jobsearch.rules import custom
+    criteria.configure({"custom_rules": [{"name": "r", "on": True, "reject_when": "required",
+                                          "terms": ["Salesforce", "weekend", "CPA", "on call", "driver's license"]}]},
+                       base=criteria.NEUTRAL)
+    try:
+        assert custom.evaluate_all(segment(sentence), "u", True)[0].outcome == want
+    finally:
+        criteria.configure(None)
+
+
+def test_skills_match_whole_words_only():
+    from jobsearch.skills_match import SkillsMatcher
+    m = SkillsMatcher({"on": "yes", "minimum_skills_matched": 1},
+                      [{"name": n, "keywords": [n.lower()]} for n in ("Excel", "Grants", "Teams", "Canva", "Access")])
+    assert m.matched_skills("excellent immigrant steams canvassing accessible") == []
+    assert m.matched_skills("advanced excel and grant writing") == ["Excel", "Grants"]
+
+
+def test_long_postings_empty_postings_and_hand_edited_settings():
+    import time
+    from jobsearch import criteria
+    from jobsearch.classify import evaluate_posting
+    from jobsearch.models import RawPosting
+    criteria.configure({"remote_only": True, "cert_filter_on": True}, base=criteria.NEUTRAL)
+    try:
+        t = time.time()
+        location.evaluate("Remote", None, "remote" + " " * 20000 + "x", "u", True)
+        certs.evaluate(segment("certification required " + "a" * 20000), "u", True, [])
+        assert time.time() - t < 2
+        evaluate_posting(RawPosting("x", "u", "E", "T", None), {})   # no description: no crash
+    finally:
+        criteria.configure(None)
+    c = criteria.from_settings({"salary": {"minimum_single_salary": "$100,000"},
+                                "where_you_live": {"state": "Ohio", "state_abbreviation": "oh", "cities": "Columbus"}})
+    assert (c["single_min"], c["home_state_abbr"], c["home_cities"]) == (100000, "OH", ["Columbus"])

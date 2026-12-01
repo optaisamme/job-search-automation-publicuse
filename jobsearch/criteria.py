@@ -38,6 +38,16 @@ def _yes(v) -> bool:
     return bool(v)
 
 
+def _int(v) -> int:
+    """A salary typed by hand: "$100,000", "100k" or 100000."""
+    import re
+    t = re.sub(r"[,$\s]", "", str(v or 0)).lower()
+    t = re.sub(r"\.0+$", "", t)
+    if t.endswith("k") and t[:-1].isdigit():
+        return int(t[:-1]) * 1000
+    return int(t) if t.isdigit() else 0
+
+
 def from_settings(settings: dict) -> dict:
     """Map the settings file (written by the questionnaire) onto criteria keys."""
     out: dict = {}
@@ -45,15 +55,16 @@ def from_settings(settings: dict) -> dict:
     out["remote_only"] = _yes(w.get("remote_only", "yes"))
     if w.get("state"):
         out["home_state"] = w["state"]
-        out["home_state_abbr"] = w.get("state_abbreviation", "")
-        out["home_cities"] = w.get("cities", [])
+        out["home_state_abbr"] = str(w.get("state_abbreviation") or "").strip().upper()
+        cities = w.get("cities", [])
+        out["home_cities"] = [cities] if isinstance(cities, str) and cities.strip() else [c for c in cities or [] if str(c).strip()]
     s = settings.get("salary", {})
     if "minimum_single_salary" in s:
-        out["single_min"] = int(s["minimum_single_salary"])
+        out["single_min"] = _int(s["minimum_single_salary"])
     if "minimum_range_start" in s:
-        out["range_lower_min"] = int(s["minimum_range_start"])
+        out["range_lower_min"] = _int(s["minimum_range_start"])
     if "range_end_must_be_above" in s:
-        out["range_upper_gt"] = int(s["range_end_must_be_above"])
+        out["range_upper_gt"] = _int(s["range_end_must_be_above"])
     f = settings.get("filters", {})
     if "certifications_allowed_before_hire" in f:
         out["allowed_prehire_certs"] = list(f["certifications_allowed_before_hire"])

@@ -12,6 +12,8 @@ def word_forms(w: str) -> str:
     """A title word that also matches its singular or plural: "victims" also finds "Victim",
     "advocate" also finds "Advocates", "policy" also finds "Policies"."""
     low = w.lower()
+    if w.isupper() and 2 <= len(w) <= 5 and w.isalpha():   # "CPA" also finds "CPAs"
+        return re.escape(w) + "s?"
     if len(low) <= 3 or not low[-1].isalpha():
         return re.escape(w)
     if low.endswith("ies"):
@@ -38,7 +40,8 @@ def words(text: str) -> list[str]:
 def _phrase(text: str) -> str:
     """A whole word or phrase, each word singular or plural, any capitals (applied with re.I). Words may be
     separated by spaces, hyphens or slashes: "on call" also finds "on-call"."""
-    return r"(?<![A-Za-z0-9])" + r"[\s\-–/]+".join(word_forms(w) for w in words(text)) + r"(?![A-Za-z0-9])"
+    pat = r"(?<![A-Za-z0-9])" + r"[\s\-–/]+".join(word_forms(w) for w in words(text.replace("’", "'"))) + r"(?![A-Za-z0-9])"
+    return pat.replace("'", "['’]")   # "driver's" also finds "driver’s"
 
 
 class TitleMatcher:

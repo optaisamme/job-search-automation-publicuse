@@ -14,7 +14,7 @@ import re
 from ..text import Segment
 
 PREFERRED_CUE = re.compile(r"\b(preferred|preferably|a\s+plus|is\s+a\s+plus|nice[\s-]to[\s-]have|bonus|desired|desirable|ideal(ly)?|optional|helpful|advantage(ous)?|beneficial|would\s+be\s+great|welcome|not\s+required|appreciated|big\s+plus|added\s+plus)\b", re.I)
-NEGATED_REQ = re.compile(r"\b(not\s+(required|necessary|a\s+requirement)|no\s+(prior\s+)?\w+(\s+\w+){0,3}\s+(experience\s+)?(is\s+)?(required|necessary|needed))\b", re.I)
+NEGATED_REQ = re.compile(r"\b(not\s+(required|necessary|a\s+requirement|mandatory|needed|essential)|isn['’]t\s+(required|necessary|needed|mandatory)|no\s+(prior\s+)?\w+(\s+\w+){0,3}\s+(experience\s+)?(is\s+)?(required|necessary|needed))\b", re.I)
 REQUIRED_CUE = re.compile(r"\b(required|requires?|must|minimum|at\s+least|\d+\+?\s*(\+|plus)?\s*years?|proven|demonstrated|strong|extensive|deep|expert|expertise|hands[\s-]on|solid|significant|essential|mandatory|necessary|need\s+to\s+have|you\s+have|you\s+bring|you('|’)ve)\b", re.I)
 EXPERIENCE_WORD = re.compile(r"\b(experience[ds]?|expertise|expert|knowledge|knowledgeable|proficien\w*|background|familiar\w*|worked\s+with|hands[\s-]on|track\s+record|understanding|skilled|mastery|fluency)\b", re.I)
 EXAMPLE_CUE = re.compile(r"\b(such\s+as|e\.g\.|for\s+example|like)\b", re.I)
@@ -30,7 +30,7 @@ def _clause_of(seg: str, name: str) -> str:
     if idx < 0:
         return seg
     start = max(seg.rfind(",", 0, idx), seg.rfind("(", 0, idx), seg.rfind(";", 0, idx)) + 1
-    ends = [i for i in (seg.find(",", idx), seg.find(")", idx), seg.find(";", idx)) if i >= 0]
+    ends = [i for i in (seg.find(",", idx), seg.find(")", idx), seg.find(";", idx), seg.find("(", idx)) if i >= 0]
     end = min(ends) if ends else len(seg)
     return seg[start:end]
 
@@ -39,10 +39,14 @@ def classify_mention(seg: Segment, name: str) -> tuple[str, str]:
     """Return (kind, why). kind in: required | preferred | duty | mention | ambiguous | alternative."""
     s = seg.text
     clause = _clause_of(s, name)
-    if NEGATED_REQ.search(s):
+    # negation and "nice to have" count only in the part of the sentence that holds the word:
+    # "No degree required, but you must have 3+ years of Salesforce experience" requires Salesforce
+    if NEGATED_REQ.search(clause):
         return "preferred", "explicitly not required"
     if PREFERRED_CUE.search(clause):
         return "preferred", "preferred/optional wording"
+    if STRICT_REQ.search(clause) and not ALTERNATIVE_ANY.search(clause):
+        return "required", "required wording"
     if ALTERNATIVE_ANY.search(s):
         return "alternative", "'or similar/equivalent' alternative offered"
     seg_pref = bool(PREFERRED_CUE.search(s))

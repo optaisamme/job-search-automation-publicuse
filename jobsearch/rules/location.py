@@ -34,12 +34,31 @@ def _home():
     abbr = CRITERIA.get("home_state_abbr") or ""
     if not name:
         return "", None
-    pat = r"(?i:\b" + r"\s+".join(map(re.escape, name.split())) + r"\b)"
-    if abbr:
-        pat += r"|(?<![A-Za-z])" + re.escape(abbr) + r"(?![A-Za-z])"
-    return name, re.compile(pat)
+    # "Virginia" never matches inside "West Virginia"; "Washington" never matches "Washington, DC"
+    before = r"(?<!west\s)" if name.lower() == "virginia" else ""
+    after = r"(?!,?\s*d\.?\s?c\b)" if name.lower() == "washington" else ""
+    pat = r"(?i:" + before + r"\b" + r"\s+".join(map(re.escape, name.split())) + r"\b" + after + ")"
+    if abbr:   # a two-letter code counts only as an item in a list of states ("AZ, NM and TX"), never as a word
+        a = re.escape(abbr.upper())
+        pat += (r"|(?:(?<=^)|(?<=[,(/;:])\s*|(?<=\band\s)|(?<=\bor\s)|(?<=&\s))" + a +
+                r"(?=\s*(?:[,)/;.:]|$|\band\b|\bor\b|&))")
+    return name, re.compile(pat, re.M)
 
-REMOTE_RE = re.compile(r"\b(fully\s+remote|100%\s+remote|remote|work\s+from\s+home|wfh|telecommut\w*|work\s+from\s+anywhere|distributed\s+team)\b", re.I)
+
+def _home_in(text: str, home_re) -> bool:
+    """The home state is named in text. In text written in capitals, two-letter codes are ignored ("HIRE IN")."""
+    if not home_re:
+        return False
+    if text.upper() == text:
+        name = home_re.pattern.split("|(?:")[0]
+        return bool(re.search(name, text))
+    return bool(home_re.search(text))
+
+REMOTE_RE = re.compile(r"\b(fully\s+remote|100%\s+remote|remote|work\s+from\s+home|wfh|telecommut\w*|work\s+from\s+anywhere|distributed\s+team"
+                       r"|tele[\s-]?work\w*|(fully\s+|100%\s+)?virtual\s+(position|role|job|opportunity)|fully\s+virtual|100%\s+virtual"
+                       r"|home[\s-]based\s+(position|role|job))\b", re.I)
+# a location label or job title can say it in one word: "Virtual", "Telework", "Home Based - US", "Anywhere (US)"
+REMOTE_LABEL_RE = re.compile(r"\b(remote|virtual|tele[\s-]?work\w*|telecommut\w*|home[\s-]based|work\s+from\s+home|wfh|anywhere)\b", re.I)
 HYBRID_STRONG = [
     re.compile(r"\b(this|the)\s+(role|position|job|opportunity)\s+is\s+(a\s+)?hybrid\b", re.I),
     re.compile(r"\bhybrid\s+(role|position|schedule|work\s+(model|schedule|arrangement)|model|arrangement)\b", re.I),
@@ -59,7 +78,7 @@ LOC_HYBRID = re.compile(r"\bhybrid\b|\bon[\s-]?site\b|\bin[\s-]office\b", re.I)
 NATIONWIDE = re.compile(
     r"anywhere\s+(with)?in\s+the\s+(u\.?s\.?a?\.?|united\s+states|us|continental\s+(u\.?s\.?|united\s+states))"
     r"|all\s+50\s+(u\.?s\.?\s+)?states|any\s+(u\.?s\.?|us)\s+state|in\s+any\s+(of\s+the\s+)?(50\s+)?states"
-    r"|remote\s*[-–(,:]?\s*(anywhere\s+in\s+the\s+)?(u\.?s\.?|united\s+states|usa)\s*[-–(,:]?\s*nationwide"
+    r"|remote[\s\-–(,:]*(anywhere\s+in\s+the\s+)?(u\.?s\.?|united\s+states|usa)[\s\-–(,:]*nationwide"
     r"|nationwide\s+remote|remote\s+nationwide",
     re.I,
 )
@@ -68,17 +87,23 @@ RESTRICTION_VAGUE = re.compile(
     r"|(certain|select|specific|approved|eligible|registered)\s+(u\.?s\.?\s+)?states"
     r"|(hire|hiring|employ)\s+in\s+most\s+states|state\s+restrictions?\s+appl(y|ies))\b", re.I)
 EXCLUSION_CUE = re.compile(
-    r"\b(unable|not\s+able|cannot|can\s*not|can't|do(es)?\s+not|are\s+not|is\s+not|not\s+currently|not\s+eligible|excluding|except(ion)?|exclude[sd]?|outside\s+of|other\s+than|with\s+the\s+exception)\b", re.I)
+    r"\b(unable|not\s+able|cannot|can\s*not|can't|do(es)?\s+not|are\s+not|is\s+not|isn't|not\s+currently|not\s+eligible|not\s+available|ineligible|excluding|except(ion)?|exclude[sd]?|outside\s+of|other\s+than|with\s+the\s+exception)\b", re.I)
+# words that show a sentence is about where people can be hired or live (not "our headquarters is in Indiana")
+HIRING_CONTEXT = re.compile(r"\b(states?|reside\w*|residents?|resid\w+|hire|hiring|employ\w*|candidates?|applicants?|eligib\w*|available|work\s+from|live\s+in|living\s+in|based\s+in)\b", re.I)
 ALLOWED_LIST_CUE = re.compile(
     r"(?:(?:able|eligible|authorized|registered|licensed)\s+to\s+(?:hire|employ|work)(?:\s+\w+){0,3}\s+in"
     r"|(?:currently\s+)?(?:hiring|hire|employ)(?:\s+\w+){0,3}\s+(?:in|from)\s+(?:the\s+following|these|select)"
-    r"|must\s+(?:reside|live|be\s+located|be\s+based|be\s+a\s+resident)\s+(?:in|within)"
+    r"|must\s+(?:currently\s+)?(?:reside|live|be\s+located|be\s+based|be\s+a\s+resident)\s+(?:in|within)"
+    r"|(?:we\s+)?can\s+(?:only\s+)?(?:hire|employ)(?:\s+\w+){0,2}\s+in"
+    r"|states\s+we\s+(?:can\s+)?(?:hire|employ)\s+in"
+    r"|(?:position|role|job)\s+is\s+(?:only\s+)?available\s+(?:to\s+\w+\s+)?in"
     r"|(?:reside|residing|located|based)\s+in\s+(?:one\s+of\s+)?(?:the\s+following|these)"
     r"|(?:following|these)\s+states\s*:"
     r"|open\s+to\s+(?:candidates|applicants|residents)\s+(?:located|residing|based)?\s*in)", re.I)
 NON_US = re.compile(r"\b(canada|united\s+kingdom|\buk\b|europe|emea|apac|latam|latin\s+america|india|philippines|australia|germany|ireland|brazil|argentina|colombia|poland|portugal|spain|netherlands|france|singapore|japan|south\s+africa|costa\s+rica|(?<!new\s)mexico)\b", re.I)
-US_RE = re.compile(r"\b(u\.?s\.?a?\.?|united\s+states|us|usa|america)\b", re.I)
-US_LABEL = re.compile(r"\b(us|u\.s\.?|usa|u\.s\.a\.?|united\s+states|america|nationwide)\b", re.I)
+US_RE = re.compile(r"\b(u\.?s\.?a?\.?|united\s+states|us|usa|(?<!latin\s)(?<!south\s)(?<!central\s)america)\b", re.I)
+US_LABEL = re.compile(r"\b(us|u\.s\.?|usa|u\.s\.a\.?|united\s+states|(?<!latin\s)(?<!south\s)(?<!central\s)america|nationwide)\b", re.I)
+MAINLAND_ONLY = re.compile(r"\b(continental|contiguous|lower\s+48|mainland)\b", re.I)
 US_TEXT = re.compile(
     r"\b(remote[\s,(\-–:]*(in\s+the\s+|within\s+the\s+)?(us|u\.s\.|usa|united\s+states))\b"
     r"|\b(u\.s\.|us|usa)[\s-]based\b"
@@ -98,9 +123,14 @@ def _clause_window(full: str, start: int, maxlen: int = 400) -> str:
     return w[: m.start() + 1] if m else w
 
 
+CANADA_PROVINCE = re.compile(r"\b(ON|BC|QC|AB|MB|SK|NS|NB|NL|PE|YT|NT|NU),?\s*CA\b")
+
+
 def _states_in(s: str) -> set[str]:
     names = {m.group(1).lower() for m in _STATE_NAME_RE.finditer(s)}
     abbrs = {STATES[m.group(1)].lower() for m in _STATE_ABBR_RE.finditer(s)}
+    if CANADA_PROVINCE.search(s):   # "Toronto, ON, CA": CA is Canada, and ON is a province
+        abbrs -= {"california"}
     return names | abbrs
 
 
@@ -181,15 +211,15 @@ def evaluate(location_text: str, workplace_type: str | None, text: str, url: str
                 return _in_person(loc, "hybrid", ev, data, res)
             return res(FAIL, "Posting requires hybrid/routine office attendance")
     # the job title counts too: "Salesforce Administrator (US, Remote)" with no location given
-    remote = wt == "remote" or bool(REMOTE_RE.search(loc)) or bool(REMOTE_RE.search(text)) or bool(REMOTE_RE.search(title or ""))
+    remote = wt == "remote" or bool(REMOTE_LABEL_RE.search(loc)) or bool(REMOTE_RE.search(text)) or bool(REMOTE_LABEL_RE.search(title or ""))
     if not remote:
         ev.append(Evidence(f"location: {loc or '(none)'}", url, src))
         if not remote_only:
             return _in_person(loc, "on-site", ev, data, res)
         return res(FAIL, "Not advertised as remote")
-    m = REMOTE_RE.search(loc) or REMOTE_RE.search(text)
+    m = REMOTE_LABEL_RE.search(loc) or REMOTE_RE.search(text)
     if m:
-        hay = loc if REMOTE_RE.search(loc) else text
+        hay = loc if REMOTE_LABEL_RE.search(loc) else text
         ev.append(Evidence(excerpt(hay[max(0, m.start() - 80): m.end() + 120]), url, src))
     periodic = OFFICE_PERIODIC_UNCLEAR.search(text)
     data["remote"] = True
@@ -198,9 +228,16 @@ def evaluate(location_text: str, workplace_type: str | None, text: str, url: str
     HOME, NM_RE = _home()
     home_l = HOME.lower()
     # 2a. explicit exclusion of the home state
-    for em in (EXCLUSION_CUE.finditer(full) if NM_RE else []):
-        window = _clause_window(full, em.start())
-        if NM_RE.search(window) and re.search(r"\b(state|states|reside|residents?|located|hire|employ|locations?)\b", window, re.I):
+    excl_label = EXCLUSION_CUE.search(loc) if NM_RE else None   # "Remote (US) - excludes NM"
+    abbr = (CRITERIA.get("home_state_abbr") or "").upper()
+    after_cue = loc[excl_label.start():] if excl_label else ""
+    if excl_label and (_home_in(after_cue, NM_RE) or (abbr and re.match(r"[\w']+(?:\s+the)?\s+" + re.escape(abbr) + r"\b", after_cue))):
+        ev.append(Evidence(f"location: {loc}", url, src))
+        data["nm_eligible"] = False
+        return res(FAIL, f"{HOME} explicitly excluded")
+    for em in (EXCLUSION_CUE.finditer(text) if NM_RE else []):
+        window = _clause_window(text, em.start()).split("\n")[0]   # one line: the next bullet is another thought
+        if _home_in(window, NM_RE) and HIRING_CONTEXT.search(window):
             ev.append(Evidence(excerpt(window, 300), url, src))
             data["nm_eligible"] = False
             return res(FAIL, f"{HOME} explicitly excluded")
@@ -213,7 +250,17 @@ def evaluate(location_text: str, workplace_type: str | None, text: str, url: str
         if EXCLUSION_CUE.search(lead):
             continue
         window = _clause_window(full, am.start(), 600)
-        listed = _states_in(window[len(am.group(0)):])
+        rest = window[len(am.group(0)):]
+        first, _, later = rest.partition("\n")
+        if _states_in(first):   # the list is on this line; the next line is another thought
+            listed = _states_in(first)
+        else:                   # "the following states:" then one state per line
+            listed = set()
+            for ln in later.split("\n"):
+                found = _states_in(ln)
+                if not found or len(ln.split()) > 8:
+                    break
+                listed |= found
         if not listed:
             continue
         ev.append(Evidence(excerpt(window, 300), url, src))
@@ -244,6 +291,12 @@ def evaluate(location_text: str, workplace_type: str | None, text: str, url: str
             data["nm_eligible"] = True
             return res(PASS, f"Structured applicant-location list includes {HOME}")
 
+    if home_l in ("hawaii", "alaska"):
+        mm = MAINLAND_ONLY.search(full)
+        if mm:
+            ev.append(Evidence(excerpt(full[max(0, mm.start() - 80): mm.end() + 80]), url, src))
+            data["nm_eligible"] = False
+            return res(FAIL, f"Only the continental United States; {HOME} is not included")
     vague = RESTRICTION_VAGUE.search(full)
     nation = NATIONWIDE.search(full)
     if nation:
@@ -252,7 +305,7 @@ def evaluate(location_text: str, workplace_type: str | None, text: str, url: str
         ev.append(Evidence(excerpt(full[max(0, vague.start() - 100): vague.end() + 150]), url, src))
         data["nm_eligible"] = None
         return res(UNCLEAR, f"Posting says hiring is limited to certain states; {HOME} not confirmed")
-    remote_us_label = re.search(r"remote\s*[-–,(:/]?\s*(?:in\s+the\s+|within\s+the\s+)?(?:us|u\.s\.|usa|united\s+states)\b", loc, re.I)
+    remote_us_label = re.search(r"remote[\s\-–,(:/]*(?:in\s+the\s+|within\s+the\s+)?(?:us|u\.s\.|usa|united\s+states)\b", loc, re.I)
     if loc_states and remote_us_label and not nation:
         data["nm_eligible"] = True
         ev.append(Evidence(f"location: {loc}", url, src))

@@ -87,6 +87,7 @@ def classify_heading(line: str) -> str | None:
 
 def segment(text: str) -> list[Segment]:
     """Split into sentence-level segments tagged with the section heading they fall under."""
+    text = text or ""
     out: list[Segment] = []
     section = "other"
     for raw_line in text.split("\n"):

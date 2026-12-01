@@ -1,6 +1,8 @@
 """Combine hard-filter results + verification into a status. Fit never overrides filters."""
 from __future__ import annotations
 
+import re
+
 from .models import RawPosting, Verification, RuleResult, QUALIFIED, NEEDS_VERIFICATION, REJECTED, PASS, FAIL, UNCLEAR
 from .rules import salary, location, certs, custom
 from .text import segment
@@ -11,6 +13,7 @@ def evaluate_posting(p: RawPosting, exp_profile: dict, text_override: str | None
                      authoritative_override: bool | None = None) -> dict:
     """Apply all hard filters to a posting. Returns dict with rule results (no verification)."""
     text = text_override if text_override is not None else p.description_text
+    text = re.sub(r"[ \t\r\f\v]+", " ", text or "")   # no description, or long runs of spaces
     auth = p.authoritative if authoritative_override is None else authoritative_override
     url = p.canonical_url or p.source_url
     segs = segment(text)

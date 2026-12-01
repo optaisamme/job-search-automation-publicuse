@@ -7,6 +7,7 @@ Kept listings then go through every normal rule (salary, location, and so on).
 Your title exclusions still apply."""
 from __future__ import annotations
 
+import functools
 import re
 
 SKILLS_FAMILY = "Skills match (other titles)"
@@ -19,14 +20,16 @@ def _yes(v) -> bool:
 
 
 def _hit(keyword: str, low_text: str) -> bool:
-    """Short plain words match whole words; longer ones also match as part of a word ('automat')."""
-    k = keyword.lower().strip()
-    if not k:
-        return False
-    if len(k) <= 4 and k.isalpha():
-        return bool(re.search(r"\b" + re.escape(k) + r"\b", low_text))
-    # "nonprofit organizations" also finds "nonprofit organization"
-    return k in low_text or (k.endswith("s") and not k.endswith("ss") and k[:-1] in low_text)
+    """Whole words, singular or plural ("nonprofit organizations" also finds "nonprofit organization"), never part
+    of a longer word ("Excel" is not found in "excellent", "Canva" not in "canvassing")."""
+    k = keyword.strip()
+    return bool(k) and bool(_skill_re(k).search(low_text))
+
+
+@functools.lru_cache(maxsize=2048)
+def _skill_re(k: str) -> re.Pattern:
+    from .titles import _phrase
+    return re.compile(_phrase(k), re.I)
 
 
 class SkillsMatcher:

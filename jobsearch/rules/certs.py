@@ -46,6 +46,8 @@ NOT_A_CERT = re.compile(
     r"|\bany\s+(required\s+)?(licen[sc]es?\s+(or|and|and/or)\s+)?(certifications?|credentials?|certificates?)\b"
     r"|\b(combination|mix)\s+of\s+[^.]{0,80}?(certifications?|credentials?)\b",
     re.I)
+DEGREE_ALT = re.compile(r"\bdegree\b[^.;]{0,80}\b(or|and/or)\b[^.;]{0,60}\b(certif\w*|credential\w*)"
+                        r"|\b(certif\w*|credential\w*)[^.;]{0,60}\b(or|and/or)\b[^.;]{0,80}\bdegree\b", re.I)
 ORG_CERT = re.compile(r"\b(certified\s+b\s+corp|great\s+place\s+to\s+work|we\s+are\s+(a\s+)?certified|certified\s+(minority|woman|women)[\s-]owned)\b", re.I)
 
 PREFERRED = re.compile(r"\b(preferred|preferably|a\s+plus|nice[\s-]to[\s-]have|bonus|desired|desirable|ideal(ly)?|optional|helpful|advantage(ous)?|beneficial|welcome|not\s+required|appreciated|big\s+plus"
@@ -73,7 +75,7 @@ def _allowed_patterns():
     from ..criteria import CRITERIA
     # each word may carry ".com" or "'s", and "Certified" or "Platform" may come between words: "Certified
     # Salesforce.com Administrator" and "Salesforce Certified Platform Administrator" are "Salesforce Administrator"
-    word = lambda w: re.escape(w) + r"(?:\.com|['’]s)?"
+    word = lambda w: re.escape(w) + r"(?:\.com|['’]?s)?"   # "Food Handlers" is "Food Handler"
     gap = r"[\s\-]+(?:(?:certified|platform)[\s\-]+){0,2}"
     return [(a.strip(), re.compile(r"(?<![A-Za-z0-9])" + gap.join(map(word, a.split())) + r"(?![A-Za-z0-9])", re.I))
             for a in CRITERIA.get("allowed_prehire_certs", []) if a.strip()]
@@ -138,7 +140,9 @@ def evaluate(segments: list[Segment], url: str | None, authoritative: bool,
     disallowed_prehire, unclear, post_hire, allowed_prehire, preferred, ev = [], [], [], [], [], []
 
     for seg in segments:
-        s = NOT_A_CERT.sub(" ", seg.text)   # documents and institutions, not certifications
+        s = NOT_A_CERT.sub(" ", seg.text[:1500])   # documents and institutions, not certifications (long text cut)
+        if DEGREE_ALT.search(s):
+            continue   # "Bachelor's degree or relevant certification": a degree is enough
         if not CERT_WORD.search(s) or ORG_CERT.search(s):
             continue
         if seg.section == "benefits" or BENEFIT_CTX.search(s):

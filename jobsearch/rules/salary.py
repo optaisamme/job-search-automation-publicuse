@@ -16,12 +16,17 @@ from ..models import RuleResult, Evidence, PASS, FAIL, UNCLEAR
 from ..text import excerpt
 
 
-_NUM = r"\$\s?(\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)\s*([kK])?"
-_NUM2 = r"\$?\s?(\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)\s*([kK])?"
+_NUM = r"\$\s?(\d{1,3}(?:,\d{3})+(?:\.\d{2})?|\d+(?:\.\d+)?)\s*([kK])?"    # "$50,000.00" is one amount
+_NUM2 = r"\$?\s?(\d{1,3}(?:,\d{3})+(?:\.\d{2})?|\d+(?:\.\d+)?)\s*([kK])?"
 _RANGE = re.compile(_NUM + r"\s*(?:-|–|—|to)\s*(?:USD\s*)?" + _NUM2, re.I)
 _RANGE_AND = re.compile(_NUM + r"\s*and\s*(?:USD\s*)?" + _NUM, re.I)
 _SINGLE = re.compile(_NUM, re.I)
 _USD_RANGE = re.compile(r"\bUSD\s*(\d{1,3}(?:,\d{3})+)\s*(?:-|–|—|to)\s*(?:USD\s*)?(\d{1,3}(?:,\d{3})+)", re.I)
+# ranges written without "$": "80,000 - 95,000 USD", "105k - 125k"
+_USD_AFTER_RANGE = re.compile(r"(?<![\d$,.])(\d{1,3}(?:,\d{3})+)\s*(?:-|–|—|to)\s*(\d{1,3}(?:,\d{3})+)\s*(?:USD|US\s*dollars)\b", re.I)
+_K_RANGE = re.compile(r"(?<![\d$,.])(\d{2,3})\s*([kK])\s*(?:-|–|—|to)\s*(\d{2,3})\s*([kK])\b")
+# another currency written next to an amount: the salary rule cannot compare it with a minimum in US dollars
+OTHER_CURRENCY = re.compile(r"\b(CAD|AUD|NZD|GBP|EUR|INR|MXN|CHF|SGD)\b|C\$|CA\$|A\$|AU\$|NZ\$|£|€|₹", re.I)
 
 EXCLUDE_CTX = re.compile(r"\b(bonus|commission|OTE|on[\s-]target|equity|stock|RSU|total\s+(rewards|compensation|comp)|401\(?k\)?|stipend|reimburse|allowance|signing|relocation|revenue|budget|raised|donations?|funding|fundrais|million|billion|\$\d+(\.\d+)?\s*[mb]\b)", re.I)
 HOURLY_CTX = re.compile(r"(/\s*(hr|hour)\b|per\s+hour|hourly|an\s+hour)", re.I)
@@ -46,7 +51,9 @@ def evaluate_amounts(lo: float | None, hi: float | None) -> tuple[str, str]:
         return (PASS, f"salary ${lo:,.0f} is at or above your minimum of ${SINGLE_MIN:,}") if lo >= SINGLE_MIN else (FAIL, f"salary ${lo:,.0f} is below your minimum of ${SINGLE_MIN:,}")
     if lo is not None and hi is not None:
         if lo >= RANGE_LOWER_MIN and hi > RANGE_UPPER_GT:
-            return PASS, f"range ${lo:,.0f}-${hi:,.0f} starts at or above ${RANGE_LOWER_MIN:,} and ends above ${RANGE_UPPER_GT:,}"
+            parts = ([f"starts at or above ${RANGE_LOWER_MIN:,}"] if RANGE_LOWER_MIN else []) + \
+                    ([f"ends above ${RANGE_UPPER_GT:,}"] if RANGE_UPPER_GT else [])   # no "ends above $0"
+            return PASS, f"range ${lo:,.0f}-${hi:,.0f}" + (" " + " and ".join(parts) if parts else " (no range minimum set)")
         why = []
         if lo < RANGE_LOWER_MIN:
             why.append(f"starts at ${lo:,.0f}, below ${RANGE_LOWER_MIN:,}")
@@ -76,21 +83,25 @@ def _label_applies_to_nm(label: str) -> str:
     from ..criteria import CRITERIA
     l = (label or "").lower()
     names = [CRITERIA["home_state"]] + list(CRITERIA.get("home_cities") or [])
-    pat = "|".join(re.escape(n.lower()) for n in names if n)
-    abbr = (CRITERIA.get("home_state_abbr") or "").lower()
-    if (pat and re.search(pat, l)) or (abbr and re.search(r"\b" + re.escape(abbr) + r"\b", l)):
+    pat = "|".join(r"\b" + re.escape(n.lower()) + r"\b" for n in names if n)
+    abbr = (CRITERIA.get("home_state_abbr") or "").upper()
+    # the code only in capitals ("IN", "OR"), so the words "in" and "or" are never read as Indiana or Oregon
+    if (pat and re.search(pat, l)) or (abbr and re.search(r"(?<![A-Za-z])" + re.escape(abbr) + r"(?![A-Za-z])", label or "")):
         return "yes"
     if re.search(r"all\s+other|all\s+(us|u\.s\.|united states)|nationwide|national\s+(range|band)|all\s+locations|all\s+remote", l):
         return "yes"
     return "unknown"
 
 
-POST_EXCLUDE = re.compile(r"^\W{0,3}(in\s+)?(annual\s+|target\s+|signing\s+|sign[\s-]on\s+)?(bonus|commission|equity|ote|stipend|in\s+stock|rsus?|total)\b", re.I)
+# an amount followed by "bonus", "commission" ... is that bonus, not the salary; "+ bonus" or "plus bonus" is extra pay
+# on top of the salary, and text after ";" or "." is another sentence part
+POST_EXCLUDE = re.compile(r"^(?!\s*(?:\+|plus\b|and\b))\W{0,3}(in\s+)?(annual\s+|target\s+|signing\s+|sign[\s-]on\s+)?(bonus|commission|equity|ote|stipend|in\s+stock|rsus?|total)\b", re.I)
 
 
 def _excluded(pre: str, post: str) -> bool:
     clause = re.split(r"(?<!\d)\.(?!\d)|;", pre)[-1]
-    return bool(EXCLUDE_CTX.search(clause[-60:]) or POST_EXCLUDE.search(post))
+    post_clause = re.split(r"(?<!\d)\.(?!\d)|;", post)[0]
+    return bool(EXCLUDE_CTX.search(clause[-60:]) or POST_EXCLUDE.search(post_clause))
 
 
 def extract_text_salaries(text: str) -> list[dict]:
@@ -98,7 +109,11 @@ def extract_text_salaries(text: str) -> list[dict]:
     found: list[dict] = []
     for line in text.split("\n"):
         range_spans: list[tuple[int, int]] = []
-        for m in list(_RANGE.finditer(line)) + list(_RANGE_AND.finditer(line)) + list(_USD_RANGE.finditer(line)):
+        ranges = list(_RANGE.finditer(line)) + list(_RANGE_AND.finditer(line)) + list(_USD_RANGE.finditer(line))
+        ranges += list(_USD_AFTER_RANGE.finditer(line))
+        if ANNUAL_CTX.search(line):
+            ranges += [m for m in _K_RANGE.finditer(line) if not any(r.start() <= m.start() < r.end() for r in ranges)]
+        for m in ranges:
             ctx = line[max(0, m.start() - 120): m.end() + 60]
             if len(m.groups()) == 4:
                 lo, hi = _to_num(m.group(1), m.group(2)), _to_num(m.group(3), m.group(4))
@@ -109,8 +124,17 @@ def extract_text_salaries(text: str) -> list[dict]:
                 lo, hi = _to_num(m.group(1), None), _to_num(m.group(2), None)
             pre = line[max(0, m.start() - 60): m.start()]
             post = line[m.end(): m.end() + 40]
-            interval = "hour" if HOURLY_CTX.search(post) or HOURLY_CTX.search(pre[-25:]) or (hi < 500) else "year"
+            # "per hour, or $83,200-$99,840 annually": what follows the range decides first
+            if re.match(r"\W{0,3}(annual|annually|per\s+year|a\s+year|/\s*(yr|year)|yearly)\b", post, re.I) and hi >= 500:
+                interval = "year"
+            else:
+                interval = "hour" if HOURLY_CTX.search(post) or HOURLY_CTX.search(pre[-25:]) or (hi < 500) else "year"
             range_spans.append((m.start(), m.end()))
+            money = line[max(0, m.start() - 6): m.end() + 6]
+            if OTHER_CURRENCY.search(money):
+                found.append({"min": lo, "max": hi, "interval": interval, "context": excerpt(ctx),
+                              "label": pre.split(".")[-1].strip(" :-–—"), "currency": OTHER_CURRENCY.search(money).group(0).upper()})
+                continue
             if _excluded(pre, post):
                 continue
             if interval == "year" and not (_plausible_annual(lo) and _plausible_annual(hi)):
@@ -128,6 +152,8 @@ def extract_text_salaries(text: str) -> list[dict]:
                     continue
                 n = _to_num(m.group(1), m.group(2))
                 interval = "hour" if HOURLY_CTX.search(post[:20]) or n < 500 else "year"
+                if OTHER_CURRENCY.search(line[max(0, m.start() - 6): m.end() + 6]):
+                    continue
                 if interval == "year" and not _plausible_annual(n):
                     continue
                 kind = "single"
@@ -165,6 +191,12 @@ def evaluate(structured: list[dict], text: str, url: str | None, authoritative: 
     src = "ats_api" if from_struct and authoritative else ("employer_page" if authoritative else "third_party")
     ev = [Evidence(excerpt(c["context"]), url, src) for c in cands[:4]]
 
+    usd = lambda c: str(c.get("currency") or "USD").strip().upper() in ("USD", "US$", "$", "")
+    other = [c for c in cands if not usd(c)]
+    cands = [c for c in cands if usd(c)]
+    if not cands and other:
+        return RuleResult("salary", UNCLEAR, f"Salary is in another currency ({other[0]['currency']}); compare it yourself",
+                          [Evidence(excerpt(other[0]["context"]), url, src)], {"candidates": other})
     if not cands:
         return RuleResult("salary", UNCLEAR, "No employer-advertised salary found", [], {})
     if any(c.get("predicted") for c in cands):

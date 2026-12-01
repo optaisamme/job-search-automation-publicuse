@@ -15,7 +15,9 @@ from .requirement import classify_mention
 
 
 def _term_re(term: str) -> re.Pattern:
-    return re.compile(r"(?<![A-Za-z0-9])" + r"\s+".join(map(re.escape, term.split())) + r"(?![A-Za-z0-9])", re.I)
+    """Whole words, singular or plural, hyphen or space, either apostrophe: the same as job titles."""
+    from ..titles import _phrase
+    return re.compile(_phrase(term), re.I)
 
 
 def evaluate_rule(rule: dict, segments: list[Segment], url: str | None, authoritative: bool) -> RuleResult:
