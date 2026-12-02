@@ -104,7 +104,11 @@ BOARDS = [b for _, boards in GROUPS for b in boards]
 
 def section(titles: list[str], remote_only: bool, state: str = "") -> list[str]:
     """Markdown lines: one table per group, one row per board, one search link for each of your job titles."""
-    titles = [t for t in dict.fromkeys(t.strip() for t in titles) if t]
+    seen: dict[str, str] = {}
+    for t in (t.strip() for t in titles):
+        if t and t.lower() not in seen:   # titles that differ only in capitals get one link
+            seen[t.lower()] = t
+    titles = list(seen.values())
     L = ["## Popular job boards to search yourself", "",
          "These boards cannot be searched by this tool (no public data feed, sign-in required, blocked to "
          "automated requests, or their terms do not allow automated searching). Each link opens that board's "
@@ -117,6 +121,10 @@ def section(titles: list[str], remote_only: bool, state: str = "") -> list[str]:
     for group, boards in GROUPS:
         L += [f"### {group}", "", head, "|---|---|---|"]
         for name, what, link in boards:
-            L.append(f"| {name} | {what} | " + " · ".join(f"[{label(t)}]({link(t, remote_only, state)})" for t in titles) + " |")
+            links = [(t, link(t, remote_only, state)) for t in titles]
+            if len({u for _, u in links}) == 1 and not one:   # no keyword search: the same page for every title
+                L.append(f"| {name} | {what} | [Open the board]({links[0][1]}) |")
+            else:
+                L.append(f"| {name} | {what} | " + " · ".join(f"[{label(t)}]({u})" for t, u in links) + " |")
         L.append("")
     return L

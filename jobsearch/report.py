@@ -8,7 +8,8 @@ from .notify import _j
 
 SOURCE_NOTES = {
     "LinkedIn, Indeed, Handshake, Idealist and 28 more": "Not searched automatically (no public data feed, sign-in "
-    "required, blocked, or terms do not allow it). One-click searches for them are on the JOB_SEARCH_RESULTS page.",
+    "required, blocked, or terms do not allow it). One-click searches for them are on the "
+    "[results page](README.md#popular-job-boards-to-search-yourself).",
 }
 
 def _rule(row, name):
@@ -99,8 +100,11 @@ def _check_table(rows) -> list[str]:
         if link_reason:
             reasons.append("Check the job is still open")
         cell = lambda x: str(x or "").replace("|", "/").replace("\n", " ")
+        from .lookup import employer_search_link
+        find = employer_search_link(r)   # the link could not be checked: search for the employer's own posting
         L.append(f"| {cell(_label(r))} | {cell(r['employer'])} | {cell('; '.join(reasons))} | "
-                 f"{_link_cell(r, ver)} | {(r['first_seen'] or '')[:10]} |")
+                 f"{_link_cell(r, ver)}" + (f" · [Find employer posting]({find})" if find else "") +
+                 f" | {(r['first_seen'] or '')[:10]} |")
     return L + [""]
 
 

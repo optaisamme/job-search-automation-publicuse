@@ -16,18 +16,27 @@ def needs_employer_posting(db) -> list[dict]:
         " ORDER BY first_seen DESC, id").fetchall()
     out = []
     for r in rows:
-        reasons = " ".join(json.loads(r["reasons"] or "[]"))
-        ver = json.loads(r["verification"] or "{}") or {}
-        link_problem = ver.get("status") in ("blocked", "unverified", "js_required", "error") or "third-party" in reasons
-        employer = (r["employer"] or "").strip()
-        if not link_problem or not employer or not r["title"] or is_agency(employer):
+        link = employer_search_link(r)
+        if not link:
             continue
-        q = f'"{employer}" "{r["title"]}" careers'
+        ver = json.loads(r["verification"] or "{}") or {}
         out.append({
-            "job_id": r["id"], "employer": employer, "title": r["title"],
+            "job_id": r["id"], "employer": (r["employer"] or "").strip(), "title": r["title"],
             "current_link": (json.loads(r["source_urls"] or "[]") or [r["canonical_url"]])[0],
             "why": ver.get("status") or "third-party",
-            "search_link": "https://www.google.com/search?q=" + urllib.parse.quote_plus(q),
+            "search_link": link,
             "first_seen": (r["first_seen"] or "")[:10],
         })
     return out
+
+
+def employer_search_link(r) -> str | None:
+    """A web search for the employer's own posting, for a job whose link could not be checked (a third-party
+    listing, or a site that blocks automated checks). None when the link was checked or the employer is unknown."""
+    reasons = " ".join(json.loads(r["reasons"] or "[]"))
+    ver = json.loads(r["verification"] or "{}") or {}
+    link_problem = ver.get("status") in ("blocked", "unverified", "js_required", "error") or "third-party" in reasons
+    employer = (r["employer"] or "").strip()
+    if not link_problem or not employer or not r["title"] or is_agency(employer):
+        return None
+    return "https://www.google.com/search?q=" + urllib.parse.quote_plus(f'"{employer}" "{r["title"]}" careers')

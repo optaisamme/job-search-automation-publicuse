@@ -1397,3 +1397,19 @@ def test_salary_column_shows_several_pay_ranges():
     rules = [{"rule": "salary", "outcome": "pass", "reason": "Multiple bands advertised; every band passes",
               "data": {"bands": [{"min": 192300.0, "max": 235100.0}, {"min": 173100.0, "max": 211600.0}]}}]
     assert _salary_cell({"rules": json.dumps(rules)}) == "$173,100-$235,100 (2 pay ranges)"
+
+
+def test_boards_without_keyword_search_get_one_link_and_reports_link_employer_searches():
+    from jobsearch import manual_boards
+    page = "\n".join(manual_boards.section(["Program Manager", "Data Analyst", "data analyst"], True, "Ohio"))
+    row = next(l for l in page.split("\n") if l.startswith("| AmeriCorps |"))
+    assert row.count("](") == 1 and "[Open the board](https://americorps.gov/join)" in row
+    linkedin = next(l for l in page.split("\n") if l.startswith("| LinkedIn |"))
+    assert linkedin.count("](") == 2          # one per title; "data analyst" is the same title as "Data Analyst"
+    from jobsearch.report import _check_table, SOURCE_NOTES
+    r = {"title": "Program Manager", "employer": "Acme", "first_seen": "2026-12-02", "family": "x", "canonical_url": "https://x.test/1",
+         "source_urls": "[]", "reasons": json.dumps(["Salary: No employer-advertised salary found"]),
+         "verification": json.dumps({"status": "blocked", "detail": "site blocks automated checks"}), "rules": "[]"}
+    table = "\n".join(_check_table([r]))
+    assert "[Find employer posting](https://www.google.com/search?q=%22Acme%22+%22Program+Manager%22+careers)" in table
+    assert "(README.md#popular-job-boards-to-search-yourself)" in " ".join(SOURCE_NOTES.values())
