@@ -100,7 +100,32 @@ ALLOWED_LIST_CUE = re.compile(
     r"|(?:reside|residing|located|based)\s+in\s+(?:one\s+of\s+)?(?:the\s+following|these)"
     r"|(?:following|these)\s+states\s*:"
     r"|open\s+to\s+(?:candidates|applicants|residents)\s+(?:located|residing|based)?\s*in)", re.I)
-NON_US = re.compile(r"\b(canada|united\s+kingdom|\buk\b|europe|emea|apac|latam|latin\s+america|india|philippines|australia|germany|ireland|brazil|argentina|colombia|poland|portugal|spain|netherlands|france|singapore|japan|south\s+africa|costa\s+rica|(?<!new\s)mexico)\b", re.I)
+NON_US = re.compile(r"\b(canada|united\s+kingdom|\buk\b|europe|emea|apac|latam|latin\s+america|india|philippines|australia|germany|ireland|brazil|argentina|colombia|poland|portugal|spain|netherlands|france|singapore|japan|south\s+africa|costa\s+rica|(?<!new\s)mexico"
+                    r"|israel|pakistan|indonesia|morocco|malta|tunisia|albania|moldova|panama|peru|chile|nigeria|kenya|egypt|turkey|ukraine|romania)\b", re.I)
+# Foreign cities that job sites write with their country's code, which is also a US state code: "Tel Aviv, IL" is
+# Israel, not Illinois; "Berlin, DE" is Germany. Only the city followed by its own country's code counts, because
+# many of these names are also US towns ("Berlin, NH", "Lima, OH", "Delhi, NY", "Toronto, OH").
+FOREIGN_CITIES = {
+    "IL": r"tel[\s-]aviv|jerusalem|haifa|herzliya|petah\s+tikva|ramat\s+gan|be'?er\s+sheva",
+    "DE": r"berlin|munich|m[uü]nchen|hamburg|frankfurt|cologne|k[oö]ln|stuttgart|d[uü]sseldorf|leipzig",
+    "IN": r"bangalore|bengaluru|mumbai|new\s+delhi|delhi|hyderabad|pune|chennai|gurgaon|gurugram|noida|kolkata|ahmedabad",
+    "CO": r"bogot[aá]|medell[ií]n|cali|barranquilla",
+    "AR": r"buenos\s+aires|c[oó]rdoba|rosario|mendoza",
+    "ID": r"jakarta|bandung|surabaya",
+    "MA": r"casablanca|rabat|marrakech|tangier",
+    "MT": r"valletta|sliema",
+    "TN": r"tunis|sfax",
+    "AL": r"tirana",
+    "MD": r"chi[sș]in[aă]u",
+    "PA": r"panama\s+city",
+    "CA": r"toronto|vancouver|montr[eé]al|ottawa|calgary|edmonton|winnipeg|mississauga",
+}
+_FOREIGN_CODE = {code: re.compile(r"\b(?:" + cities + r")\s*,?\s*" + code + r"\b", re.I) for code, cities in FOREIGN_CITIES.items()}
+
+
+def _foreign_codes(s: str) -> set[str]:
+    """Two-letter codes used as a country right after one of its cities ("Tel Aviv, IL" -> {"IL"})."""
+    return {code for code, rx in _FOREIGN_CODE.items() if rx.search(s or "")}
 US_RE = re.compile(r"\b(u\.?s\.?a?\.?|united\s+states|us|usa|(?<!latin\s)(?<!south\s)(?<!central\s)america)\b", re.I)
 US_LABEL = re.compile(r"\b(us|u\.s\.?|usa|u\.s\.a\.?|united\s+states|(?<!latin\s)(?<!south\s)(?<!central\s)america|nationwide)\b", re.I)
 MAINLAND_ONLY = re.compile(r"\b(continental|contiguous|lower\s+48|mainland)\b", re.I)
@@ -131,6 +156,9 @@ def _states_in(s: str) -> set[str]:
     abbrs = {STATES[m.group(1)].lower() for m in _STATE_ABBR_RE.finditer(s)}
     if CANADA_PROVINCE.search(s):   # "Toronto, ON, CA": CA is Canada, and ON is a province
         abbrs -= {"california"}
+    for code in _foreign_codes(s):  # "Tel Aviv, IL": IL is Israel here, not Illinois
+        if not re.search(r"(?<![A-Za-z])" + code + r"(?![A-Za-z])", _FOREIGN_CODE[code].sub(" ", s)):
+            abbrs.discard(STATES[code].lower())
     return names | abbrs
 
 
@@ -276,7 +304,7 @@ def evaluate(location_text: str, workplace_type: str | None, text: str, url: str
 
     # 2c. location label names a non-US region only
     loc_states = _states_in(loc) if loc else set()
-    if loc and NON_US.search(loc) and not US_RE.search(loc) and not loc_states:
+    if loc and (NON_US.search(loc) or _foreign_codes(loc)) and not US_RE.search(loc) and not loc_states:
         ev.append(Evidence(f"location: {loc}", url, src))
         data["nm_eligible"] = False
         return res(FAIL, "Remote location is outside the United States")

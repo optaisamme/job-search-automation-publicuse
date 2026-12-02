@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 
-from .models import RawPosting, Verification, RuleResult, QUALIFIED, NEEDS_VERIFICATION, REJECTED, PASS, FAIL, UNCLEAR
+from .models import RawPosting, Verification, RuleResult, QUALIFIED, NEEDS_VERIFICATION, REJECTED, FAIL, UNCLEAR
 from .rules import salary, location, certs, custom
 from .text import segment
 from . import fit as fitmod
@@ -44,7 +44,6 @@ def decide(rules: list[RuleResult], verification: Verification | None, authorita
     unclear = [r for r in rules if r.outcome == UNCLEAR]
     reasons += [plain_reason(r) for r in unclear]
     if verification is None or verification.status != "verified":
-        st = verification.status if verification else "not verified"
         from .verify import plain_link_reason
         reasons.append(plain_link_reason(verification))
     # Owner policy (2026-11-02): third-party listings and outside-website application links

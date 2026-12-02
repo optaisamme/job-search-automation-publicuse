@@ -211,10 +211,9 @@ def test_first_run_matches_posted_once_as_initial_results(root):
     setup_board(c, [gh_job(1, "Salesforce Administrator")])
     run(root, c)
     out = _publish_first_run(root, c)
-    assert out["draft"]["subject"].startswith("Job search results (first run): 1 matching job")
-    assert "INITIAL RESULTS" in out["draft"]["body"]
+    assert [m["kind"] for m in out["matches"]] == ["baseline"]
     run(root, c)
-    assert pipeline.prepare_outbox(root, root / "data/jobs.sqlite", client=c, use_renderer=False)["draft"] is None
+    assert pipeline.prepare_outbox(root, root / "data/jobs.sqlite", client=c, use_renderer=False)["matches"] == []
 
 
 def test_notification_retry_without_duplicates(root):
@@ -225,13 +224,13 @@ def test_notification_retry_without_duplicates(root):
     setup_board(c, [gh_job(1, "Salesforce Administrator"), gh_job(2, "Salesforce Business Systems Analyst")])
     run(root, c)
     out = pipeline.prepare_outbox(root, root / "data/jobs.sqlite", client=c, use_renderer=False)
-    assert len(out["notification_ids"]) == 1 and out["draft"]["subject"].startswith("Job search results: 1 matching job")
+    assert len(out["notification_ids"]) == 1 and [m["kind"] for m in out["matches"]] == ["new"]
     nid = out["notification_ids"][0]
     out_again = pipeline.prepare_outbox(root, root / "data/jobs.sqlite", client=c, use_renderer=False)
     assert out_again["notification_ids"] == [nid]   # results page not written yet: still waiting to be shown
     assert pipeline.record_shown(root / "data/jobs.sqlite", [nid]) == 1
     out2 = pipeline.prepare_outbox(root, root / "data/jobs.sqlite", client=c, use_renderer=False)
-    assert out2["notification_ids"] == [] and out2["draft"] is None   # recorded as shown once; never repeated
+    assert out2["notification_ids"] == [] and out2["matches"] == []   # recorded as shown once; never repeated
     st = Store(root / "data/jobs.sqlite")
     import pytest
     with pytest.raises(ValueError):
@@ -302,15 +301,15 @@ def test_one_criterion_near_miss_shared_once(root):
           dict(gh_job(3, "Salesforce Business Systems Analyst", desc=two_fail), location={"name": "Remote - Canada"}))
     run(root, c)
     out = pipeline.prepare_outbox(root, root / "data/jobs.sqlite", client=c, use_renderer=False)
-    body = out["draft"]["body"]
-    assert "NEAR MISSES" in body and "Senior Salesforce Administrator — Acme Nonprofit" in body
-    assert "  • Salary:" in body and "Salesforce Business Systems Analyst" not in body  # two failures: not a near miss
+    near = out["near_misses"]
+    assert [(n["title"], n["employer"]) for n in near] == [("Senior Salesforce Administrator", "Acme Nonprofit")]  # two failures: not a near miss
+    assert near[0]["reasons"][0].startswith("Salary:")
     st = Store(root / "data/jobs.sqlite")
     for nid in out["notification_ids"]:
         st.mark_notification(nid, "delivered", channel="chat", ref="t")
     run(root, c)
     out2 = pipeline.prepare_outbox(root, root / "data/jobs.sqlite", client=c, use_renderer=False)
-    assert out2["draft"] is None  # not repeated
+    assert out2["near_misses"] == [] and out2["matches"] == []  # not repeated
 
 
 def test_near_miss_does_not_block_later_qualified_alert(root):
@@ -327,7 +326,7 @@ def test_near_miss_does_not_block_later_qualified_alert(root):
     setup_board(c, [gh_job(1, "Salesforce Administrator"), gh_job(2, "Senior Salesforce Administrator")])
     run(root, c)
     out2 = pipeline.prepare_outbox(root, root / "data/jobs.sqlite", client=c, use_renderer=False)
-    assert out2["draft"] and "NEWLY VERIFIED" in out2["draft"]["body"]
+    assert "newly_verified" in [m["kind"] for m in out2["matches"]]
 
 
 def test_results_folder_numbered_reports(root):
@@ -419,7 +418,7 @@ def test_new_job_sites_parse():
           {"page": 1, "page_count": 1, "results": [{"id": 1, "name": "Data Analyst", "contents": "<p>Remote</p>",
            "locations": [{"name": "Flexible / Remote"}], "company": {"name": "Muse Co"},
            "refs": {"landing_page": "https://www.themuse.com/jobs/museco/data-analyst"}}]})
-    c.set("https://jobicy.com/api/v2/remote-jobs?count=100&geo=usa",
+    c.set("https://jobicy.com/api/jobs?count=100&geo=usa",
           {"jobs": [{"jobTitle": "Data Analyst", "companyName": "Jobicy Co", "url": "https://jobicy.com/jobs/1",
                      "jobDescription": "<p>x</p>", "jobGeo": "USA", "jobType": ["Full-Time"],
                      "salaryMin": 95000, "salaryMax": 115000, "salaryCurrency": "USD", "salaryPeriod": "yearly"}]})
@@ -801,8 +800,8 @@ def test_jobicy_reads_every_page():
     from jobsearch.adapters.base import SourceStatus
     c = FakeClient()
     job = lambda i: {"id": i, "jobTitle": f"Analyst {i}", "companyName": "Co", "url": f"https://jobicy.com/jobs/{i}", "jobDescription": "x"}
-    c.set("https://jobicy.com/api/v2/remote-jobs?count=100&geo=usa", {"jobs": [job(1), job(2)], "hasMore": True, "nextCursor": "abc"})
-    c.set("https://jobicy.com/api/v2/remote-jobs?count=100&geo=usa&cursor=abc", {"jobs": [job(3)], "hasMore": False})
+    c.set("https://jobicy.com/api/jobs?count=100&geo=usa", {"jobs": [job(1), job(2)], "hasMore": True, "nextCursor": "abc"})
+    c.set("https://jobicy.com/api/jobs?count=100&geo=usa&cursor=abc", {"jobs": [job(3)], "hasMore": False})
     got = JobicyAdapter(c, {"queries": []}).search(SourceStatus("jobicy"))
     assert [p.title for p in got] == ["Analyst 1", "Analyst 2", "Analyst 3"]
 
@@ -900,11 +899,12 @@ def test_near_miss_salary_reason_is_short():
 
 
 def test_results_page_near_miss_reason_is_short():
-    from jobsearch.report import near_miss_reason
+    from jobsearch.report import _plain_reason
     x = ("salary: range $60,000-$70,000: starts at $60,000, below $90,000; ends at $70,000, not above $100,000 "
          "(per third-party listing; employer posting not confirmed)")
-    assert near_miss_reason(x) == "Salary: $60,000-$70,000 (too low) (job site's copy)"
-    assert near_miss_reason("Location: Allowed-state list omits New Mexico (alabama, utah)") == "Location: Allowed-state list omits New Mexico"
+    assert _plain_reason(x, short_pay=True) == "Salary: $60,000-$70,000 (too low) (job site's copy)"
+    assert _plain_reason("Location: Allowed-state list omits New Mexico (alabama, utah)", short_pay=True) == \
+        "Location: hires only in listed states, not New Mexico"
 
 
 def test_company_list_explains_how_companies_are_added_and_dropped():
@@ -1342,3 +1342,58 @@ def test_a_job_sites_closed_copy_never_closes_the_employers_open_job(root):
     run(root, c, sources=("ats_watchlist", "remoteok"))
     j2 = [j for j in jobs(root) if j["ats_job_id"] == "2"][0]
     assert [n for n in notifs(root) if n["job_id"] == j2["id"] and n["status"] == "pending"]
+
+
+def test_a_job_site_read_for_the_first_time_marks_its_jobs(root):
+    """A site blocked on the first search lists jobs that were already open: they are shown, marked
+    "First time this job site could be read", not as newly posted."""
+    from jobsearch.report import new_in_run, new_jobs_table
+    c = FakeClient()
+    setup_board(c, [gh_job(1, "Salesforce Administrator")])
+    run(root, c, sources=("ats_watchlist", "remoteok"))      # first search: Remote OK not reachable (404)
+    url = "https://remoteok.com/remote-jobs/9"
+    c.set("https://remoteok.com/api", [{"legal": "notice"}, {"id": 9, "url": url, "apply_url": url, "position": "Salesforce Business Systems Analyst",
+                                        "company": "Other Org", "location": "USA", "description": GOOD_DESC}])
+    c.set(url, job_page("Salesforce Business Systems Analyst", "Other Org"))
+    run(root, c, sources=("ats_watchlist", "remoteok"))
+    st = Store(root / "data/jobs.sqlite")
+    last = st.db.execute("SELECT MAX(id) FROM runs").fetchone()[0]
+    kinds = [r["kind"] for r in st.db.execute("SELECT kind FROM notifications WHERE run_id=? AND kind != 'near_miss'", (last,))]
+    assert kinds == ["first_read"], kinds
+    assert "First time this job site could be read" in "\n".join(new_jobs_table(st.db, new_in_run(st.db, last)[0]))
+    run(root, c, sources=("ats_watchlist", "remoteok"))      # later new jobs from that site are plain "new"
+
+
+def test_robots_txt_server_error_means_not_allowed(monkeypatch):
+    """RFC 9309: a robots.txt server error means everything is disallowed; a missing robots.txt means no rules."""
+    from jobsearch.http import HttpClient, Response
+    c = HttpClient("test", min_interval=0, sleep=lambda s: None, check=lambda u: None)
+    answers = {"https://a.example/robots.txt": 503, "https://b.example/robots.txt": 404}
+    monkeypatch.setattr(c, "_raw", lambda method, url, headers, data, check_robots=False, retries=None:
+                        Response(url, url, answers.get(url, 200), {}, "", []))
+    assert c.robots_allowed("https://a.example/jobs/1") is False
+    assert c.robots_allowed("https://b.example/jobs/1") is True
+
+
+def test_a_job_that_fails_to_process_is_skipped_and_logged(root, monkeypatch):
+    """The skip handler itself must work: one bad job is logged and the search still finishes."""
+    from jobsearch import pipeline as pl
+    c = FakeClient()
+    setup_board(c, [gh_job(1, "Salesforce Administrator"), gh_job(2, "Salesforce Business Systems Analyst")])
+    real = pl.evaluate_posting
+    def boom(p, exp, *a, **k):
+        if p.title == "Salesforce Business Systems Analyst":
+            raise ValueError("odd data")
+        return real(p, exp, *a, **k)
+    monkeypatch.setattr(pl, "evaluate_posting", boom)
+    info = run(root, c)
+    assert [j["title"] for j in jobs(root)] == ["Salesforce Administrator"]
+    assert any("odd data" in e for e in info["errors"])
+
+
+def test_salary_column_shows_several_pay_ranges():
+    """Live search 2026-12-01: a job with two pay ranges, both above the minimum, showed "not listed"."""
+    from jobsearch.report import _salary_cell
+    rules = [{"rule": "salary", "outcome": "pass", "reason": "Multiple bands advertised; every band passes",
+              "data": {"bands": [{"min": 192300.0, "max": 235100.0}, {"min": 173100.0, "max": 211600.0}]}}]
+    assert _salary_cell({"rules": json.dumps(rules)}) == "$173,100-$235,100 (2 pay ranges)"

@@ -3,7 +3,6 @@
 Results must be confirmed on the employer/ATS posting before they can qualify."""
 from __future__ import annotations
 
-import os
 import urllib.parse
 
 from ..models import RawPosting
@@ -168,7 +167,8 @@ class TheMuseAdapter(Adapter):
 
 
 class JobicyAdapter(Adapter):
-    # https://jobicy.com/jobs-rss-feed — free remote-jobs API. Jobicy asks to be credited with a link
+    # https://jobi.cy/apidocs — free remote-jobs API. Uses the unified /api/jobs address (the older /api/v2/remote-jobs
+    # address answered with a notice asking to move, December 2026). Jobicy asks to be credited with a link
     # and for apply buttons to go to the original job URL (results link to each Jobicy job page).
     name = "jobicy"
 
@@ -180,7 +180,7 @@ class JobicyAdapter(Adapter):
         status.limit = f"all of its US remote jobs (up to {pages * 100:,})"
         for _ in range(pages):
             params = {"count": 100, "geo": "usa", **({"cursor": cursor} if cursor else {})}
-            r = self.get_page("https://jobicy.com/api/v2/remote-jobs?" + urllib.parse.urlencode(params), status, bool(out))
+            r = self.get_page("https://jobicy.com/api/jobs?" + urllib.parse.urlencode(params), status, bool(out))
             if r is None:
                 break
             if r.status >= 400:

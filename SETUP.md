@@ -86,6 +86,10 @@ Open the **JOB_SEARCH_RESULTS** folder in your repository (on the **Code** tab).
    c. Once a day, GitHub starts a quick check to see whether today is your day. On other days,
       and while weekly searches are off, it stops after a few seconds without searching. The
       Actions tab shows those as short runs with the search skipped.
+   d. **Public copies only:** GitHub turns off this daily check in a public repository after 60 days
+      with no changes in it. If weekly searches stop, open the **Actions** tab, click **Run job search**
+      on the left, then the **Enable workflow** button. (A private copy, as recommended in Step 1, is
+      not affected.)
 2. **Free web search key (recommended).**
    Without a key, every search already checks 6 job sites and company careers pages. Adding
    one free key turns on a **web search**: for each of your job titles, the tool also searches

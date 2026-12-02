@@ -55,8 +55,9 @@ def _current_sections(db) -> list[str]:
 
     def match_rows(rows, skills=False):
         from .report import skills_matched_cell
-        out = ["| Job | Company |" + (" Skills matched |" if skills else "") + " Salary | Location | Apply | First found |",
-               "|---|---|" + ("---|" if skills else "") + "---|---|---|---|"]
+        from .sources_summary import found_by
+        out = ["| Job | Company |" + (" Skills matched |" if skills else "") + " Salary | Location | Apply | Found by | First found |",
+               "|---|---|" + ("---|" if skills else "") + "---|---|---|---|---|"]
         for r in rows:
             ver = _j(r["verification"], {}) or {}
             link = ver.get("apply_url") or r["apply_url"] or r["canonical_url"] or ""
@@ -64,7 +65,7 @@ def _current_sections(db) -> list[str]:
                      else " (job site)" if ver.get("apply_route") == "third_party" else "")   # the same words as the reports
             sk = f"{_cell(skills_matched_cell(r))} | " if skills else ""
             out.append(f"| {_cell(_label(r))} | {_cell(r['employer'])} | {sk}{_cell(_salary_cell(r))} | "
-                       f"{_cell(r['location_text'])} | [Apply]({link}){route} | {(r['first_seen'] or '')[:10]} |")
+                       f"{_cell(r['location_text'])} | [Apply]({link}){route} | {_cell(found_by(r))} | {(r['first_seen'] or '')[:10]} |")
         return out
 
     by_title = [r for r in qualified if r["family"] != SKILLS_FAMILY]
@@ -171,8 +172,6 @@ def write(root: Path) -> dict:
     db = sqlite3.connect(dbp)
     db.row_factory = sqlite3.Row
     last = db.execute("SELECT * FROM runs WHERE finished_at IS NOT NULL ORDER BY id DESC LIMIT 1").fetchone()
-    outbox_p = root / "out/outbox.json"
-    outbox = _j(outbox_p.read_text(), {}) if outbox_p.exists() else {}
     current = _current_sections(db)
 
     report_file = None

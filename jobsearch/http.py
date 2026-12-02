@@ -123,15 +123,21 @@ class HttpClient:
         p = urllib.parse.urlsplit(url)
         base = f"{p.scheme}://{p.netloc}"
         if base not in self._robots:
+            # The robots.txt standard (RFC 9309): no robots.txt (4xx) means no rules; a server error (5xx) or a
+            # site that cannot be reached means "assume everything is disallowed" until it can be read.
             rp = urllib.robotparser.RobotFileParser()
             try:
                 r = self._raw("GET", base + "/robots.txt", {}, None, check_robots=False, retries=1)
-                if r.status >= 400:
+                if r.status >= 500:
+                    rp.parse(["User-agent: *", "Disallow: /"])
+                elif r.status >= 400:
                     rp = None
                 else:
                     rp.parse(r.body.splitlines())
-            except Exception:
-                rp = None  # robots unreachable: treat as no explicit disallow
+            except AccessBlocked:
+                rp = None   # 401/403 on robots.txt is a 4xx: no rules
+            except Exception:  # noqa: BLE001
+                rp.parse(["User-agent: *", "Disallow: /"])   # not reachable: disallowed for this search
             self._robots[base] = rp
         rp = self._robots[base]
         return True if rp is None else rp.can_fetch(self.ua, url)

@@ -2,8 +2,6 @@
 Rejected examples, source coverage and limitations."""
 from __future__ import annotations
 
-import html
-import json
 from pathlib import Path
 
 from .notify import _j
@@ -34,17 +32,16 @@ SHORTER = [("No employer-advertised salary found", "no salary listed"),
            ("Multiple salary bands; band applicable to your state not determinable",
             "several pay ranges; which one applies to your state is not clear"),
            ("Allowed-state list omits ", "hires only in listed states, not ")]
-OLD_PREFIX = {"salary: ": "Salary: ", "location: ": "Location: ", "cloud: ": "Salesforce Cloud: ",
+OLD_PREFIX = {"salary: ": "Salary: ", "location: ": "Location: ",
               "certifications: ": "Certifications: "}   # wording saved by searches before 2026-11-04
 LINK_WORDS = ("application route:", "application link", "link not checked", "closed:", "no longer open:")
 
 
 def _label(r) -> str:
-    """Job title plus short marks: (NPSP) and (skills match)."""
+    """Job title plus the short mark (skills match)."""
     from .skills_match import SKILLS_FAMILY
     keys = r.keys()
-    return (r["title"] + (" (NPSP)" if "npsp" in keys and r["npsp"] else "")
-            + (" (skills match)" if "family" in keys and r["family"] == SKILLS_FAMILY else ""))
+    return r["title"] + (" (skills match)" if "family" in keys and r["family"] == SKILLS_FAMILY else "")
 
 
 def _short(text: str, n: int = 100) -> str:
@@ -75,15 +72,6 @@ def short_salary(x: str, verdict: str = " (too low)") -> str:
         if hit:
             return f"{head}{fmt.format(*hit.groups())}{verdict}{tail}"
     return x
-
-
-def near_miss_reason(x: str) -> str:
-    """A reason for the results page: no state list, short salary wording, "(job site's copy)"."""
-    for a, b in OLD_PREFIX.items():
-        if x.startswith(a):
-            x = b + x[len(a):]
-    return short_salary(drop_state_list(x)).replace(" (per third-party listing; employer posting not confirmed)",
-                                                    " (job site's copy)")
 
 
 def _plain_reason(x: str, short_pay: bool = False) -> str:
@@ -136,9 +124,17 @@ def _link_cell(r, ver: dict) -> str:
 
 def _salary_cell(r) -> str:
     import re
-    reason = (_rule(r, "salary") or {}).get("reason", "")
+    rule = _rule(r, "salary") or {}
+    reason = rule.get("reason", "")
     m = re.search(r"\$[\d,]+(?:\.\d+)?(?:\s*[-–]\s*\$[\d,]+(?:\.\d+)?)?", reason)
-    return m.group(0).replace(" ", "") if m else "not listed"
+    if m:
+        return m.group(0).replace(" ", "")
+    bands = [b for b in ((rule.get("data") or {}).get("bands") or []) if b.get("min") or b.get("max")]
+    if bands:   # several pay ranges (for example by location): lowest to highest
+        lo = min(b.get("min") or b.get("max") for b in bands)
+        hi = max(b.get("max") or b.get("min") for b in bands)
+        return f"${lo:,.0f}-${hi:,.0f} ({len(bands)} pay ranges)"
+    return "not listed"
 
 
 def _fit_cell(r) -> str:
@@ -316,32 +312,8 @@ def build(store, run_info: dict, out_dir: Path, title: str = "Job Search Report"
     return p
 
 
-def _html(md: str, title: str) -> str:
-    body = []
-    for line in md.split("\n"):
-        e = html.escape(line)
-        if line.startswith("### "):
-            body.append(f"<h3>{e[4:]}</h3>")
-        elif line.startswith("## "):
-            body.append(f"<h2>{e[3:]}</h2>")
-        elif line.startswith("# "):
-            body.append(f"<h1>{e[2:]}</h1>")
-        elif line.startswith("|"):
-            cells = [c.strip() for c in line.strip("|").split("|")]
-            if set("".join(cells)) <= set("-"):
-                continue
-            body.append("<tr>" + "".join(f"<td>{html.escape(c)}</td>" for c in cells) + "</tr>")
-        elif line.strip():
-            body.append(f"<p>{e}</p>")
-    joined = "\n".join(body).replace("</p>\n<tr>", "</p>\n<table><tr>")
-    joined = joined.replace("</tr>\n<p>", "</tr></table>\n<p>").replace("</tr>\n<h", "</tr></table>\n<h")
-    css = ("body{font-family:system-ui,sans-serif;max-width:1000px;margin:24px auto;padding:0 16px;line-height:1.45;background:#fff;color:#111}"
-           "h3{margin-top:22px}table{border-collapse:collapse;font-size:13px}td{border:1px solid #ccc;padding:4px 6px;vertical-align:top}"
-           "@media (prefers-color-scheme: dark){body{background:#111;color:#eee}td{border-color:#444}}")
-    return f"<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>{html.escape(title)}</title><style>{css}</style></head><body>{joined}</body></html>"
-
-
-NEW_KIND = {"new": "New", "newly_verified": "Newly verified (seen before)", "baseline": "Found in your first search"}
+NEW_KIND = {"new": "New", "newly_verified": "Newly verified (seen before)", "baseline": "Found in your first search",
+            "first_read": "First time this job site could be read (the job may have been open for a while)"}
 
 
 def new_jobs_table(db, notification_ids) -> list[str]:

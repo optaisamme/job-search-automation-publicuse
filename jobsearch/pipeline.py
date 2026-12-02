@@ -39,7 +39,8 @@ ADAPTERS = {  # order matters: web search first so newly discovered boards are s
 }
 
 
-SETTINGS_DIR = "JOB_SEARCH_SETTINGS"   # filled in by the setup questionnaire
+SETTINGS_DIR = "JOB_SEARCH_SETTINGS"
+JOB_SITES = {"remoteok", "himalayas", "themuse", "jobicy", "weworkremotely", "hackernews", "websearch"}   # filled in by the setup questionnaire
 
 
 def load_config(root: Path) -> tuple[dict, dict]:
@@ -243,6 +244,13 @@ def run(root: Path, db_path: Path, dry_run: bool = False, sources: list[str] | N
     store = Store(work_db)
     run_id = store.start_run("dry_run" if dry_run else ("fixtures" if fixtures else "live"))
     was_baseline_done = store.baseline_done()
+    # job sites read successfully in an earlier search: a site read for the first time (for example, blocked on
+    # the first search) lists jobs that were already open, so they are marked "first time this site was read"
+    ever_read = set()
+    for r in store.db.execute("SELECT sources FROM runs WHERE finished_at IS NOT NULL").fetchall():
+        for s in json.loads(r["sources"] or "[]"):
+            if isinstance(s, dict) and s.get("state") == "ok" and s.get("fetched"):
+                ever_read.add(s.get("name"))
     if block.names:
         for row in store.jobs("closed_at IS NULL"):
             if block.blocked(row["employer"], row["ats_board"]):
@@ -304,6 +312,7 @@ def run(root: Path, db_path: Path, dry_run: bool = False, sources: list[str] | N
     for p, m in matched:
         try:   # one job that cannot be processed (odd data on its page) is skipped, never the whole search
             _clean_posting(p)
+            found_on = p.source   # the job site it was found on (p may become the employer's own posting below)
             web_url = p.source_url if p.source == "websearch" else None
             try:
                 if not out_of_time():
@@ -436,11 +445,13 @@ def run(root: Path, db_path: Path, dry_run: bool = False, sources: list[str] | N
                     store.queue_notification(jid, "repost", payload, run_id, status="suppressed_baseline")
                 else:
                     kind = "new" if change == "new" else "newly_verified"
+                    if kind == "new" and found_on in JOB_SITES and found_on not in ever_read:
+                        kind = "first_read"   # shown, but marked: the site was read for the first time
                     if store.queue_notification(jid, kind, payload, run_id):
                         counts["notifications_queued"] += 1
         except Exception as e:  # noqa: BLE001
             errors.append(f"job {getattr(p, 'source_url', '')}: {type(e).__name__}: {e}")
-            log.warning("skipped a job that could not be processed: %s", e)
+            logging.getLogger("jobsearch.pipeline").warning("skipped a job that could not be processed: %s", e)
 
     # previously-active ATS jobs not seen this run: re-check via official API
     for row in store.jobs("closed_at IS NULL AND ats IS NOT NULL AND status IN ('Qualified','Needs Verification')"):
@@ -578,8 +589,9 @@ def prepare_outbox(root: Path, db_path: Path, client: HttpClient | None = None, 
     # Jobs are recorded as shown only after the results page is written (record_shown), so a failed
     # results page never hides a new job.
     store.commit()
-    from .notify import render_digest
+    # a short list for the Actions log (the results page is written from the saved jobs)
     out = {"notification_ids": ids + near_ids, "match_ids": ids, "near_miss_ids": near_ids, "held": held,
-           "draft": render_digest(items, near) if (items or near) else None}
+           "matches": [{"kind": k, "title": p.get("title"), "employer": p.get("employer")} for k, p in items],
+           "near_misses": [{"title": p.get("title"), "employer": p.get("employer"), "reasons": p.get("reasons")} for p in near]}
     store.db.close()
     return out

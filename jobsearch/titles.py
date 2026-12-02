@@ -12,6 +12,9 @@ def word_forms(w: str) -> str:
     """A title word that also matches its singular or plural: "victims" also finds "Victim",
     "advocate" also finds "Advocates", "policy" also finds "Policies"."""
     low = w.lower()
+    pre = next((p for p in JOINABLE_PREFIXES if low.startswith(p) and len(low) >= len(p) + 4), None)
+    if pre:   # "nonprofit" also finds "non-profit" and "non profit"
+        return re.escape(w[:len(pre)]) + r"[\s\-–]?" + word_forms(w[len(pre):])
     if w.isupper() and 2 <= len(w) <= 5 and w.isalpha():   # "CPA" also finds "CPAs"
         return re.escape(w) + "s?"
     if len(low) <= 3 or not low[-1].isalpha():
@@ -31,10 +34,15 @@ def word_forms(w: str) -> str:
     return re.escape(w) + "s?"
 
 
+# prefixes written joined, hyphenated or apart: "nonprofit", "non-profit" and "non profit" are one word
+JOINABLE_PREFIXES = ("non", "co", "multi", "cross", "self", "pre", "post", "sub", "inter")
+
+
 def words(text: str) -> list[str]:
     """The words of a title or phrase, without symbols between them: "R&D", "C++" and "C#" stay whole;
-    "Front-End" is two words; a trailing period ("Sr.") is dropped."""
-    return [w.rstrip(".") for w in re.findall(r"[A-Za-z0-9][A-Za-z0-9'’&+#.]*", text or "") if w.rstrip(".")]
+    "Front-End" is two words; a trailing period ("Sr.") is dropped; "non-profit" is one word ("nonprofit")."""
+    text = re.sub(r"\b(" + "|".join(JOINABLE_PREFIXES) + r")[\s\-–]+(?=[A-Za-z]{3})", r"\1", text or "", flags=re.I)
+    return [w.rstrip(".") for w in re.findall(r"[A-Za-z0-9][A-Za-z0-9'’&+#.]*", text) if w.rstrip(".")]
 
 
 def _phrase(text: str) -> str:

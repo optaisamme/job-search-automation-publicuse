@@ -812,3 +812,32 @@ def test_long_postings_empty_postings_and_hand_edited_settings():
     c = criteria.from_settings({"salary": {"minimum_single_salary": "$100,000"},
                                 "where_you_live": {"state": "Ohio", "state_abbreviation": "oh", "cities": "Columbus"}})
     assert (c["single_min"], c["home_state_abbr"], c["home_cities"]) == (100000, "OH", ["Columbus"])
+
+
+@pytest.mark.parametrize("home,abbr,label,want", [
+    ("Illinois", "IL", "Tel Aviv, IL", "fail"), ("Illinois", "IL", "Chicago, IL", "pass"),
+    ("Delaware", "DE", "Berlin, DE", "fail"), ("New Hampshire", "NH", "Berlin, NH", "pass"),
+    ("Indiana", "IN", "Bangalore, IN", "fail"), ("Indiana", "IN", "Indianapolis, IN", "pass"),
+    ("Colorado", "CO", "Bogotá, CO", "fail"), ("Florida", "FL", "Panama City, FL", "pass"),
+    ("Ohio", "OH", "Remote - Lima, OH", "pass"), ("New York", "NY", "Delhi, NY", "pass"),
+    ("Illinois", "IL", "Cairo, IL", "pass"), ("California", "CA", "Toronto, CA", "fail"),
+])
+def test_foreign_cities_written_with_a_country_code(home, abbr, label, want):
+    """A city counts as foreign only when followed by its own country's code: many names are also US towns."""
+    from jobsearch import criteria
+    criteria.configure({"home_state": home, "home_state_abbr": abbr, "remote_only": True}, base=criteria.NEUTRAL)
+    try:
+        assert location.evaluate(label, "remote", "Remote role.", "u", True).outcome == want
+    finally:
+        criteria.configure(None)
+
+
+@pytest.mark.parametrize("term,text,want", [
+    ("nonprofit", "a non-profit organization", True), ("non-profit", "a nonprofit organization", True),
+    ("nonprofit", "non profit org", True), ("nonprofit", "non-profits", True),
+    ("coordinator", "co-ordinator", True), ("preschool", "pre-school teacher", True),
+])
+def test_joined_and_hyphenated_words_match(term, text, want):
+    import re
+    from jobsearch.titles import _phrase
+    assert bool(re.search(_phrase(term), text, re.I)) == want
